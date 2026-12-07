@@ -59,6 +59,8 @@ const defaultOperationsSettings: OperationsSettings = {
   'performance_setting.monitor_cpu_threshold': 90,
   'performance_setting.monitor_memory_threshold': 90,
   'performance_setting.monitor_disk_threshold': 95,
+  // 首次部署时没有探测配置，显示关闭的草稿及一小时间隔。
+  'perf_metrics_setting.probe': '{"enabled":false,"minutes":60,"question":""}',
   'perf_metrics_setting.enabled': true,
   'perf_metrics_setting.flush_interval': 5,
   'perf_metrics_setting.bucket_time': 'hour',

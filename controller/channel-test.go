@@ -37,9 +37,12 @@ import (
 )
 
 type testResult struct {
-	context     *gin.Context
-	localErr    error
-	newAPIError *types.NewAPIError
+	// 自定义探测取适配器转换后的正文，普通渠道测试保持原来的返回契约。
+	responseBody   []byte // 使用适配器输出，避免将厂商特有封装误作回答。
+	upstreamStatus int    // 保存真实的 HTTP 状态，管理记录不必暴露上游错误正文。
+	context        *gin.Context
+	localErr       error              // 供测试调用者判断该次请求是否已完成。
+	newAPIError    *types.NewAPIError // 记录网关内部错误码，和上游 HTTP 状态可以不同。
 }
 
 func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
@@ -70,12 +73,9 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 	return rootUser.Id, nil
 }
 
-func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	tik := time.Now()
-	var unsupportedTestChannelTypes = []int{
+// 异步任务型渠道没有同步渠道测试适配器，两种探活入口使用同一判断。
+func supportsChannelTest(channelType int) bool {
+	return !lo.Contains([]int{
 		constant.ChannelTypeMidjourney,
 		constant.ChannelTypeMidjourneyPlus,
 		constant.ChannelTypeSunoAPI,
@@ -84,8 +84,20 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		constant.ChannelTypeDoubaoVideo,
 		constant.ChannelTypeVidu,
 		constant.ChannelTypeTaskPlugin,
+	}, channelType)
+}
+
+func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
+	return runChannelTest(ctx, channel, testUserID, testModel, endpointType, isStream, nil) // 旧入口用默认题目，并沿用原本的日志预览行为。
+}
+
+// 可选的广场探测沿用渠道鉴权、模型映射和适配器，只替换题目和实际路由分组。
+func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool, probe *modelProbeInput) testResult {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if lo.Contains(unsupportedTestChannelTypes, channel.Type) {
+	tik := time.Now()
+	if !supportsChannelTest(channel.Type) {
 		channelTypeName := constant.GetChannelTypeName(channel.Type)
 		return testResult{
 			localErr: fmt.Errorf("%s channel test is not supported", channelTypeName),
@@ -166,7 +178,12 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("channel", channel.Type)
 	c.Set("base_url", channel.GetBaseURL())
-	group, _ := model.GetUserGroup(testUserID, false)
+	group := ""
+	if probe != nil {
+		group = probe.group // 广场采样应归属实际路由分组，而非测试账户分组。
+	} else {
+		group, _ = model.GetUserGroup(testUserID, false)
+	}
 	c.Set("group", group)
 
 	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, testModel)
@@ -229,6 +246,12 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 
 	request := buildTestRequest(testModel, endpointType, channel, isStream)
+
+	if probe != nil {
+		if err := setModelProbeQuestion(request, probe.question); err != nil { // 在生成 relay 信息前替换，以便计费与模型映射读取相同请求。
+			return testResult{localErr: err}
+		}
+	}
 
 	info, err := relaycommon.GenRelayInfo(c, relayFormat, request, nil)
 
@@ -458,9 +481,10 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 				err,
 			))
 			return testResult{
-				context:     c,
-				localErr:    err,
-				newAPIError: types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError),
+				context:        c,
+				localErr:       err,
+				upstreamStatus: httpResp.StatusCode, // 历史记录可区分限流与服务器故障。
+				newAPIError:    types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError),
 			}
 		}
 	}
@@ -481,7 +505,8 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 	result := w.Result()
-	respBody, err := readTestResponseBody(result.Body, isStream)
+	// 旧探活的流式日志只需 8 KiB 预览；归档回答要读到真正的终帧。
+	respBody, err := readTestResponseBody(result.Body, isStream && probe == nil)
 	if err != nil {
 		return testResult{
 			context:     c,
@@ -516,6 +541,10 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		Group:            info.UsingGroup,
 		Other:            other,
 	})
+	// 原始回答只存入管理员探测记录，避免长回答再次进入服务器日志。
+	if probe != nil {
+		return testResult{context: c, responseBody: respBody} // 长回答交给探测任务持久化。
+	}
 	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
 	return testResult{
 		context:     c,

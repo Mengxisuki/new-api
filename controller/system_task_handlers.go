@@ -20,6 +20,7 @@ func RegisterScheduledSystemTasks() {
 	// 挂靠恢复复用系统任务租约，不在各副本启动独立无锁轮询。
 	service.RegisterSystemTaskHandler(hostingRecoveryHandler{})
 	service.RegisterSystemTaskHandler(channelTestHandler{})
+	service.RegisterSystemTaskHandler(modelProbeHandler{}) // 由主节点按当前设置发起，不依赖页面或真实流量。
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})

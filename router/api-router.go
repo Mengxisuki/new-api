@@ -403,6 +403,9 @@ func SetApiRouter(router *gin.Engine) {
 		systemTaskRoute := apiRouter.Group("/system-task")
 		systemTaskRoute.Use(middleware.RootAuth())
 		{
+			// 探测会调用上游，原始回答与设置同属 root 管理边界。
+			systemTaskRoute.POST("/model-probe", controller.StartModelProbe)
+			systemTaskRoute.GET("/:task_id/answers", controller.GetModelProbeAnswers)
 			systemTaskRoute.POST("/log-cleanup", controller.CreateLogCleanupSystemTask)
 			systemTaskRoute.GET("/list", controller.ListSystemTasks)
 			systemTaskRoute.DELETE("/history", controller.DeleteSystemTaskHistory)

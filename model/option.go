@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -298,7 +299,7 @@ func validateOptionValue(key string, value string) error {
 
 func UpdateOption(key string, value string) error {
 	// 接单开关只有成功落库才更新内存；复用已检查数据库错误的写入路径。
-	if key == "recharge_setting.enabled" {
+	if key == "recharge_setting.enabled" || key == perf_metrics_setting.ProbeOption { // 后台会据此产生上游调用，必须先持久化。
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if IsRequestPolicyOption(key) {
@@ -345,6 +346,19 @@ func UpdateOptionsBulk(values map[string]string) error {
 		}
 	}
 	for key, value := range values {
+		// 写入前将配置规范化为完整快照。反射加载结构体会保留缺省字段，
+		// 因此不能把只含周期的 JSON 原样存入数据库并与旧开关合并。
+		if key == perf_metrics_setting.ProbeOption {
+			var schedule perf_metrics_setting.ProbeSchedule // 零值关闭定时测试，缺少的字段不会沿用旧值。
+			if common.UnmarshalJsonStr(value, &schedule) != nil || !schedule.Valid() {
+				return common.NewMessage("Invalid parameters")
+			}
+			encoded, err := common.Marshal(schedule)
+			if err != nil {
+				return err
+			}
+			values[key] = string(encoded) // 后端与设置页都读取同一份完整 JSON。
+		}
 		if err := validateOptionValue(key, value); err != nil {
 			return err
 		}

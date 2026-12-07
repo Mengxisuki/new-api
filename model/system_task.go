@@ -18,6 +18,7 @@ const (
 
 	SystemTaskTypeLogCleanup     = "log_cleanup"
 	SystemTaskTypeChannelTest    = "channel_test"
+	SystemTaskTypeModelProbe     = "model_probe" // 独立任务类型确保不会与批量渠道测试争夺同一个租约。
 	SystemTaskTypeModelUpdate    = "model_update"
 	SystemTaskTypeMidjourneyPoll = "midjourney_poll"
 	SystemTaskTypeAsyncTaskPoll  = "async_task_poll"
@@ -181,8 +182,8 @@ type SystemTaskFilter struct {
 	Status SystemTaskStatus `form:"status" binding:"omitempty,oneof=pending running succeeded failed"`
 }
 
-func (filter SystemTaskFilter) query() *gorm.DB {
-	query := DB.Model(&SystemTask{})
+func (filter SystemTaskFilter) query(db *gorm.DB) *gorm.DB {
+	query := db.Model(&SystemTask{}) // 清理路径传入事务句柄，列表读取使用主库连接。
 	switch filter.Scope {
 	case "active":
 		query = query.Where("status IN ?", activeSystemTaskStatuses())
@@ -202,7 +203,7 @@ func ListSystemTasks(filter SystemTaskFilter, offset, limit int) ([]*SystemTask,
 	if limit <= 0 {
 		limit = 20
 	}
-	query := filter.query()
+	query := filter.query(DB)
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -228,8 +229,23 @@ func DeleteSystemTaskHistory(filter SystemTaskFilter) (int64, error) {
 		newestID = max(newestID, id)
 	}
 	filter.Scope = "history"
-	result := filter.query().Where("id < ? AND id NOT IN ?", newestID, latestIDs).Delete(&SystemTask{})
-	return result.RowsAffected, result.Error
+	var deleted int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		// 清理回答与删除题目快照同事务，兼容默认未启用外键的 SQLite。
+		// 子查询继承状态、类型与最新任务保护，不会误删运行中或保留的批次。
+		expired := func() *gorm.DB { // 为两条 SQL 各自生成干净的查询对象，避免 Select 条件互相污染。
+			return filter.query(tx).Where("id < ? AND id NOT IN ?", newestID, latestIDs)
+		}
+		if filter.Type == "" || filter.Type == SystemTaskTypeModelProbe { // 只在本次筛选可能涵盖探测任务时查询回答表。
+			if err := tx.Where("task_id IN (?)", expired().Select("task_id").Where("type = ?", SystemTaskTypeModelProbe)).Delete(&ModelProbeAnswer{}).Error; err != nil {
+				return err
+			}
+		}
+		result := expired().Delete(&SystemTask{})
+		deleted = result.RowsAffected // 接口返回删除的任务数，而非关联回答的条数。
+		return result.Error
+	})
+	return deleted, err
 }
 
 // GetLatestSystemTask returns the most recent task row of the given type

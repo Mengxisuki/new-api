@@ -2,6 +2,7 @@ package model
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -44,10 +45,37 @@ func TestSystemTaskHistoryDatabaseMatrix(t *testing.T) {
 			DB = db
 			t.Cleanup(func() {
 				DB = previousDB
-				require.NoError(t, db.Migrator().DropTable(&SystemTask{}))
+				require.NoError(t, db.Migrator().DropTable(&ModelProbeAnswer{}, &SystemTask{}))
 				require.NoError(t, sqlDB.Close())
 			})
 			require.NoError(t, db.AutoMigrate(&SystemTask{}))
+			// 在上一版实际使用的任务表上升级，确认旧行在新增回答表后仍可读取。
+			legacy := SystemTask{TaskID: "probe-before-upgrade", Type: SystemTaskTypeModelProbe, Status: SystemTaskStatusSucceeded} // 使用旧版任务字段先建已有记录。
+			require.NoError(t, db.Create(&legacy).Error)
+			for range 2 { // 启动重复迁移应保持可重入。
+				require.NoError(t, db.AutoMigrate(&SystemTask{}, &ModelProbeAnswer{}))
+			}
+			// MySQL 的普通 TEXT 不能容纳本样本；三库都必须完整返还题目对应的原文。
+			answer := ModelProbeAnswer{TaskID: legacy.TaskID, Model: "probe", Status: "succeeded", Answer: strings.Repeat("完整回答", 8192)}
+			require.NoError(t, db.Create(&answer).Error)
+			rows, err := ListModelProbeAnswers(legacy.TaskID) // 按真实历史入口读取跨库长文本。
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, answer.Answer, rows[0].Answer) // 数字样本与多字节文本都需要无损保存。
+			// 产生新批次后清理旧历史，最新任务与它的样本仍保留。
+			next := SystemTask{TaskID: "probe-after-upgrade", Type: SystemTaskTypeModelProbe, Status: SystemTaskStatusSucceeded}
+			require.NoError(t, db.Create(&next).Error)
+			require.NoError(t, db.Create(&ModelProbeAnswer{TaskID: next.TaskID, Answer: "new"}).Error)
+			n, err := DeleteSystemTaskHistory(SystemTaskFilter{Type: SystemTaskTypeModelProbe}) // 通过现有清理操作验证关联删除。
+			require.NoError(t, err)
+			require.EqualValues(t, 1, n)
+			rows, err = ListModelProbeAnswers(legacy.TaskID)
+			require.NoError(t, err)
+			require.Empty(t, rows) // 不能留下已失去题目的孤立回答。
+			rows, err = ListModelProbeAnswers(next.TaskID)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.NoError(t, db.Delete(&next).Error)
 			var version string
 			versionQuery := "SELECT version()"
 			if dialect == "sqlite" {

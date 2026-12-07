@@ -386,6 +386,7 @@ func migrateDB() error {
 		&PerfMetric{},
 		&SystemInstance{},
 		&SystemTask{},
+		&ModelProbeAnswer{}, // 原文跟随主库迁移，独立日志库关闭时同样保留回答。
 		&SystemTaskLock{},
 		&CasbinRule{},
 		&AuthzRole{},

@@ -48,6 +48,7 @@ const OPERATIONS_SECTIONS = [
     build: (settings: OperationsSettings) => (
       <MonitoringSettingsSection
         defaultValues={{
+          'perf_metrics_setting.probe': settings['perf_metrics_setting.probe'], // 传递已经持久化的题面，刷新后仍可编辑。
           'perf_metrics_setting.enabled':
             settings['perf_metrics_setting.enabled'] ?? true,
           'perf_metrics_setting.flush_interval':

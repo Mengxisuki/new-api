@@ -157,6 +157,21 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	}
 }
 
+// 通用路由覆盖测试只检查声明数量，探测还需区分执行与查看的权限。
+// 声明按 Gin 的路由模板匹配，回答路径中的任务编号保留为参数。
+func TestModelProbeAccessTokenScopes(t *testing.T) {
+	for key, scope := range map[string]string{
+		// 只读令牌不能触发会消耗上游配额的任务。
+		"POST /api/system-task/model-probe": "ops:write",
+		// 查看回答沿用系统任务详情的读取权限。
+		"GET /api/system-task/:task_id/answers": "ops:read",
+	} {
+		rule, ok := middleware.AccessTokenRouteRule(key)
+		require.True(t, ok, key) // 区分遗漏声明和声明了错误范围两种失败。
+		assert.Equal(t, scope, rule.Scope(), key)
+	}
+}
+
 func TestAccessTokenCatalogCoversEveryPermission(t *testing.T) {
 	catalog := service.AccessTokenCatalog(1, common.RoleRootUser)
 	scopes := map[string]bool{}

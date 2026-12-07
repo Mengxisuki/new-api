@@ -273,6 +273,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/performance/gc":                     accessTokenScopeRule("ops:write"),
 	"GET /api/performance/logs":                    accessTokenScopeRule("ops:read"),
 	"DELETE /api/performance/logs":                 accessTokenScopeRule("ops:write"),
+	"POST /api/system-task/model-probe":            accessTokenScopeRule("ops:write"), // 启动探测会创建任务并调用上游模型。
+	"GET /api/system-task/:task_id/answers":        accessTokenScopeRule("ops:read"),  // 仅读取该次任务已保存的回答。
 	"POST /api/system-task/log-cleanup":            accessTokenScopeRule("ops:write"),
 	"GET /api/system-task/list":                    accessTokenScopeRule("ops:read"),
 	"DELETE /api/system-task/history":              accessTokenScopeRule("ops:write"),

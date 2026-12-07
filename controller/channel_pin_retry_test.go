@@ -122,6 +122,67 @@ func TestRequestPolicyConfigReturnsSettingsWithoutMigration(t *testing.T) {
 	assert.NotContains(t, response.Data, "differences")
 }
 
+// 复现游乐场正式入口的分发与转发，仅用本地 HTTP 服务替代外部模型。
+// 成功断言覆盖最终聊天回复，避免仅通过选渠、随后在转发阶段再次失败。
+func TestPlaygroundAdvancedCustomChatRoute(t *testing.T) {
+	// 独立 SQLite 同时提供用户和渠道，避免依赖生产分组或密钥。
+	// 夹具在测试结束时恢复数据库与模型定价，其他用例可独立运行。
+	db := modelManagementDB(t, "sqlite", "")
+	// 游乐场中继会检查订阅并记录消费，与真实聊天请求走同一条链路。
+	require.NoError(t, db.AutoMigrate(&model.UserSubscription{}, &model.Log{}))
+	require.NoError(t, i18n.Init())
+	service.InitHttpClient()
+	const modelName = "gemini-4-hydrogen"
+	// 免费测试模型可以走完整的同步聊天流程，无需构造充值或结算记录。
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gemini-4-hydrogen":0,"custom-chat":0}`))
+	// 用户默认分组与请求一致，排除跨组授权对渠道匹配结果的干扰。
+	user := &model.User{Username: "playground-user", Group: "Gemini", Status: common.UserStatusEnabled, Quota: 1000}
+	require.NoError(t, db.Create(user).Error)
+
+	// 让本地上游回显收到的路径，从用户响应就能判断分发和转发是否一致。
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, r.URL.Path)
+	}))
+	defer upstream.Close()
+	// 三个模型均由渠道声明，路由只允许前两个。
+	// 这能区分“找到分组内的渠道”与“该渠道确实支持当前请求”。
+	// 同一渠道内为两条规则指定不同上游路径，响应能区分选中的规则。
+	channel := &model.Channel{Type: constant.ChannelTypeAdvancedCustom, Key: "test", Status: common.ChannelStatusEnabled,
+		Name: "playground", Group: "Gemini", Models: modelName + ",custom-chat,other-model", BaseURL: &upstream.URL,
+		OtherSettings: `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/chat/completions","models":["gemini-4-hydrogen","custom-chat"],"upstream_path":"/provider/chat"},
+			{"incoming_path":"/pg/chat/completions","models":["custom-chat"],"upstream_path":"/provider/custom"}]}}`}
+	require.NoError(t, channel.Insert())
+	engine := gin.New()
+	engine.Use(middleware.RequestId(), middleware.BodyStorageCleanup())
+	// 注入已登录用户，使用生产的分发器与游乐场处理器。
+	engine.POST("/pg/chat/completions", func(c *gin.Context) {
+		c.Set("id", user.Id) // 控制器用会话身份加载账号和游乐场临时令牌。
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, user.Group)
+	}, middleware.Distribute(), Playground)
+	for _, tc := range []struct {
+		model   string
+		status  int
+		message string
+	}{
+		// 线上配置仅注册标准聊天入口。
+		{modelName, http.StatusOK, "/provider/chat"},
+		// 显式游乐场路由即使排在标准路由之后，也应优先适用于它声明的模型。
+		{"custom-chat", http.StatusOK, "/provider/custom"},
+		// 模型出现在渠道目录中，并不意味着它能使用聊天入口。
+		{"other-model", http.StatusServiceUnavailable, "model_not_found"},
+	} {
+		// 使用实际浏览器入口与分组参数，避免用标准 API 路径掩盖回归。
+		req := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", strings.NewReader(fmt.Sprintf(
+			`{"model":%q,"group":"Gemini","messages":[{"role":"user","content":"hello"}]}`, tc.model)))
+		req.Header.Set("Content-Type", "application/json") // 按游乐场的 JSON 协议读取分组和模型。
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		require.Equal(t, tc.status, res.Code, res.Body.String())
+		assert.Contains(t, res.Body.String(), tc.message) // 正文区分真实上游回复与分发器的错误码。
+	}
+}
+
 func TestRequestPolicyRoutingDatabaseMatrix(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {

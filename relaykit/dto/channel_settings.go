@@ -246,33 +246,37 @@ func (r AdvancedCustomRoute) IsNative() bool {
 	return converter == "" || converter == advancedCustomConverterNone
 }
 
-// MatchPath returns the first route whose IncomingPath matches requestPath.
-// Matching mirrors the relay adaptor: exact match, {model} placeholder, and
-// :generateContent <-> :streamGenerateContent equivalence.
+// MatchPath 仅按请求路径寻找路由，忽略模型限制。
+// 适用于尚未解析模型、只需判断端点能力的调用方。
 func (c *AdvancedCustomConfig) MatchPath(requestPath string) (AdvancedCustomRoute, bool) {
-	if c == nil {
-		return AdvancedCustomRoute{}, false
-	}
-	for _, route := range c.Routes {
-		if matchAdvancedCustomIncomingPath(strings.TrimSpace(route.IncomingPath), requestPath) {
-			return route, true
-		}
-	}
-	return AdvancedCustomRoute{}, false
+	return c.matchPath(requestPath, nil)
 }
 
-// MatchPathForModel returns the first route whose IncomingPath and Models match.
-// An empty Models list is a catch-all fallback for that incoming path.
+// MatchPathForModel 同时检查路径和模型。
+// 空模型名仍需通过路由配置的模型规则，未限制模型的路由可用作兜底。
 func (c *AdvancedCustomConfig) MatchPathForModel(requestPath string, model string) (AdvancedCustomRoute, bool) {
+	model = strings.TrimSpace(model)
+	return c.matchPath(requestPath, &model)
+}
+
+// 分发器和转发适配器共用匹配顺序，以便选中同一条路由及其上游配置。
+// 模型指针为 nil 表示只检查路径，与请求携带空模型名区分。
+func (c *AdvancedCustomConfig) matchPath(requestPath string, model *string) (AdvancedCustomRoute, bool) {
 	if c == nil {
 		return AdvancedCustomRoute{}, false
 	}
-	model = strings.TrimSpace(model)
+	// 先按原始路径及配置顺序查找，保留已显式配置的游乐场路由优先级。
 	for _, route := range c.Routes {
 		if matchAdvancedCustomIncomingPath(strings.TrimSpace(route.IncomingPath), requestPath) &&
-			matchAdvancedCustomRouteModel(route.Models, model) {
+			(model == nil || matchAdvancedCustomRouteModel(route.Models, *model)) {
 			return route, true
 		}
+	}
+	// 游乐场发送标准 OpenAI 聊天请求；仅此入口可以复用标准聊天路由。
+	// 第二次匹配保留相同的模型约束，且标准路径不会再次进入该分支。
+	if requestPath == "/pg/chat/completions" {
+		// 单向映射让普通 API 请求始终沿用公开接口的渠道配置。
+		return c.matchPath("/v1/chat/completions", model)
 	}
 	return AdvancedCustomRoute{}, false
 }

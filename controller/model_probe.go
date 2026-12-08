@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 	"gorm.io/gorm"
 )
 
@@ -251,44 +252,57 @@ func probeEndpoint(ch *model.Channel, name string) constant.EndpointType {
 	return ""
 }
 
-// 请求由现有单轮测试模板创建，保留模型映射与流式控制；
-// 原来的 16 token 存活检查不足以收集指纹挑战的长整数回答。
+// 广场探测与普通渠道探活共用协议模板，但题目需要模型按自身默认参数作答。
+// 在模型映射、计费和转换前清除探活模板的预算，保证这些步骤也能识别字段缺省。
 func setModelProbeQuestion(request dto.Request, question string) error {
-	// 四种协议的限制字段不同。由各适配器处理上游是否接受该字段。
-	limit := uint(4096)
 	switch r := request.(type) {
 	case *dto.GeneralOpenAIRequest:
-		// 模板保证恰有一条用户问题；输入中的引号、空格与换行均应原样交给编码器。
 		r.Messages[0].Content = question
-		// 推理模型使用 completion 上限，两个上限字段不能同时下发。
-		if dto.GetOpenAIChatCapabilities(r.Model, "").UseMaxCompletionTokens {
-			r.MaxTokens = nil // 避免旧模板字段与推理模型参数冲突。
-			r.MaxCompletionTokens = &limit
-		} else {
-			r.MaxTokens = &limit // 当前协议有独立字段名，限制只影响本轮请求。
-		}
+		// Chat 有两种输出上限，省略两者才能保留模型自己的默认值。
+		r.MaxTokens, r.MaxCompletionTokens = nil, nil
 	case *dto.OpenAIResponsesRequest:
-		// Responses 的 input 是原生 JSON，不拼接可能包含换行或双引号的题面。
+		// 题目可能包含换行和引号，沿用原生消息数组的 JSON 编码。
 		input, err := common.Marshal([]dto.Message{{Role: "user", Content: question}})
 		if err != nil {
 			return err
 		}
-		r.Input = input // 保留上游要求的用户消息数组结构。
-		// Codex 等适配器仍可按其既有规则移除上游不接受的参数。
-		r.MaxOutputTokens = &limit
-	// Messages 协议要求 max_tokens，不能使用 Chat 的字段名称。
+		r.Input = input
+		r.MaxOutputTokens = nil
 	case *dto.ClaudeRequest:
+		// Messages 的通用探活模板自带一个很小的 max_tokens。
 		r.Messages[0].Content = question
-		r.MaxTokens = &limit
-	// Gemini 的角色、part 和生成参数由原生模板提供，只替换用户可编辑的正文及上限。
+		r.MaxTokens = nil
 	case *dto.GeminiChatRequest:
+		// Gemini 把生成配置与用户的消息分开存放。
 		r.Contents[0].Parts[0].Text = question
-		r.GenerationConfig.MaxOutputTokens = &limit
+		r.GenerationConfig = dto.GeminiChatGenerationConfig{}
 	default:
-		// 端点筛选与 DTO 类型应一致。若以后扩展了协议但没有写题路径，必须显式失败。
+		// 新文本协议必须先实现写题逻辑，不能意外发送模板问候语。
 		return fmt.Errorf("unsupported probe request %T", request)
 	}
 	return nil
+}
+
+// 适配器转换协议时可能补默认值，渠道覆写也能显式指定零值。
+// 按实际发送的协议字段清理，只影响广场探测，不改写消息正文或路由标识。
+func omitModelProbeGenerationParams(body []byte) ([]byte, error) {
+	for _, field := range []string{
+		// Chat、Responses 与 Messages 的输出上限及采样参数。
+		"max_tokens", "max_completion_tokens", "max_output_tokens", "max_tokens_to_sample",
+		"temperature", "top_p", "top_k", "frequency_penalty", "presence_penalty",
+		// 停止词会提前结束答案，固定种子和词元偏置也会改变整数采样。
+		"stop", "stop_sequences", "seed", "logit_bias",
+		// Gemini 把采样、输出预算和停止条件放在同一个可选对象内。
+		"generationConfig", "generation_config",
+	} {
+		var err error
+		// 仅匹配顶层字段，避免操作同名消息内容或重编码其余 JSON。
+		body, err = sjson.DeleteBytes(body, field)
+		if err != nil {
+			return nil, fmt.Errorf("omit probe parameter %s: %w", field, err)
+		}
+	}
+	return body, nil
 }
 
 // 只取第一候选的可见文本，角色、推理、工具参数和用量都不属于回答。

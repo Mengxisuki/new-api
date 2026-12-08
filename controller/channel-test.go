@@ -455,6 +455,14 @@ func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int,
 		}
 	}
 
+	// 必须晚于协议转换和渠道覆写，否则缺省的生成参数可能被重新写入。
+	if probe != nil {
+		jsonData, err = omitModelProbeGenerationParams(jsonData)
+		if err != nil {
+			return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed)}
+		}
+	}
+
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 	resp, err := adaptor.DoRequest(c, info, requestBody)

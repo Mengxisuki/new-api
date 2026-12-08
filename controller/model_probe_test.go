@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -58,38 +59,45 @@ func TestModelProbeBatch(t *testing.T) {
 	requests := make(chan string, 6)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 只约束业务关心的请求合同，适配器仍可按渠道需要补充其他字段。
-		var req struct {
-			Model    string
-			Messages []struct{ Content string }
-		}
-		if err := common.DecodeJson(r.Body, &req); err != nil {
+		// 从上游收到的原始 JSON 判断字段是否存在，避免把缺省误认成显式的零或 null。
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
 			t.Error(err)
 			http.Error(w, "invalid", 400)
 			return
 		}
-		// 逐字检查多行问题，防止造出“发送 hi、存成挑战题”的无效样本。
-		if len(req.Messages) != 1 || req.Messages[0].Content != question {
-			t.Error("question changed before upstream request")
+		req := gjson.ParseBytes(data)
+		name := req.Get("model").String()
+		// 渠道覆写中的采样参数也不能出现在探测请求里。
+		for _, key := range []string{"temperature", "top_p", "frequency_penalty", "presence_penalty", "max_tokens", "max_completion_tokens", "max_output_tokens"} {
+			if req.Get(key).Exists() {
+				t.Errorf("upstream received %s for %s", key, name)
+			}
 		}
-		requests <- req.Model                              // 失败请求也计入真正发送的次数。
+		// 继续校验题目与渠道覆写的无关字段，防止整个覆写机制被跳过。
+		if req.Get("messages.#").Int() != 1 || req.Get("messages.0.content").String() != question || req.Get("user").String() != "probe-test" {
+			t.Error("unexpected probe inputs")
+		}
+		requests <- name
 		w.Header().Set("Content-Type", "application/json") // 采用真实上游协议标识，交给适配器识别。
 		// 把失败模型排在成功模型前面，验证循环能越过已失败的上游。
-		if req.Model == "gpt-4" {
+		if name == "gpt-4" {
 			http.Error(w, `{"error":{"message":"unavailable"}}`, 503)
 			return
 		}
 		answer := reply
 		// 只有空白的 message 不是可供归因的回答，不能被 200 状态掩盖。
-		if req.Model == "gpt-4o" {
+		if name == "gpt-4o" {
 			answer = " "
 		}
 		// 返回正常 usage，让空回答走正文校验而不是用量错误分支。
-		data, _ := common.Marshal(gin.H{"model": req.Model, "choices": []any{gin.H{"message": gin.H{"role": "assistant", "content": answer}}}, "usage": gin.H{"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}})
+		data, _ = common.Marshal(gin.H{"model": name, "choices": []any{gin.H{"message": gin.H{"role": "assistant", "content": answer}}}, "usage": gin.H{"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}})
 		_, _ = w.Write(data)
 	}))
 	defer up.Close() // 即便断言中止，也关闭测试监听器。
 	// 两个实际分组配置同一个模型；同一轮不应因为分组数量增加额外请求。
-	channel := model.Channel{Name: "probe", Type: constant.ChannelTypeOpenAI, BaseURL: &up.URL, Key: "test", Models: "gpt-4,gpt-4o,gpt-4o-mini,text-embedding-3-small", Group: "vip,default", Status: common.ChannelStatusEnabled}
+	override := `{"temperature":0.7,"top_p":1,"frequency_penalty":0,"presence_penalty":0,"user":"probe-test"}`
+	channel := model.Channel{ParamOverride: &override, Name: "probe", Type: constant.ChannelTypeOpenAI, BaseURL: &up.URL, Key: "test", Models: "gpt-4,gpt-4o,gpt-4o-mini,text-embedding-3-small", Group: "vip,default", Status: common.ChannelStatusEnabled}
 	require.NoError(t, channel.Insert()) // 通过正常渠道入口同时建立 ability 记录。
 	// 通过手动 API 创建任务，再用系统实际领取逻辑运行。
 	start := func(body string) *httptest.ResponseRecorder {
@@ -136,6 +144,58 @@ func TestModelProbeBatch(t *testing.T) {
 			want = 100
 		}
 		require.Equal(t, want, metrics.Summary.SuccessRate) // 空回答或 HTTP 错误都不应给广场贡献成功样本。
+	}
+}
+
+// 核对其他文本协议实际发出的 JSON，包括适配器会补 max_tokens 的 Messages。
+// 模拟上游统一返回 400，验证必填参数被拒绝时保留真实错误，不补值重试。
+func TestModelProbeWireParameters(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	// 模型经过真实的价格校验；在此用例内提供价格，使其可单独运行。
+	prices := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(prices)) })
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-4o":1}`))
+	// 模拟系统任务的用户上下文，沿用正常路由和适配器。
+	user := model.User{Username: "probe-wire", Role: common.RoleRootUser, Group: "default"}
+	require.NoError(t, db.Create(&user).Error)
+	service.InitHttpClient()
+
+	for _, tc := range []struct {
+		channelType int
+		endpoint    constant.EndpointType
+		textPath    string
+	}{
+		{constant.ChannelTypeOpenAI, constant.EndpointTypeOpenAIResponse, "input.0.content"},
+		{constant.ChannelTypeAnthropic, constant.EndpointTypeAnthropic, "messages.0.content"},
+		{constant.ChannelTypeGemini, constant.EndpointTypeGemini, "contents.0.parts.0.text"},
+	} {
+		t.Run(string(tc.endpoint), func(t *testing.T) {
+			const question = "保留原题中的 temperature 和 max_tokens"
+			// 保存上游实际收到的字节；容量允许捕获意外的第二次请求。
+			calls := make(chan string, 2)
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				// 只采集请求，避免上游响应的协议格式影响对发送参数的判断。
+				calls <- string(data)
+				http.Error(w, `{"error":{"message":"invalid request"}}`, http.StatusBadRequest)
+			}))
+			defer up.Close()
+			// 通过渠道覆写模拟不同协议使用的大小写和嵌套，显式 null 也应被移除。
+			override := `{"max_output_tokens":123,"top_p":null,"generationConfig":{"topP":1,"frequencyPenalty":0},"generation_config":{"temperature":0.7}}`
+			channel := model.Channel{Name: "wire", Type: tc.channelType, Status: common.ChannelStatusEnabled, BaseURL: &up.URL, Key: "test", ParamOverride: &override}
+			result := runChannelTest(context.Background(), &channel, user.Id, "gpt-4o", string(tc.endpoint), false, &modelProbeInput{"default", question})
+			require.Equal(t, http.StatusBadRequest, result.upstreamStatus, result.localErr)
+			require.Len(t, calls, 1) // 上游拒绝后没有补上限再次调用。
+			body := gjson.Parse(<-calls)
+			require.Equal(t, question, body.Get(tc.textPath).String()) // 题目里提及的同名参数仍按原文保留。
+			// 同时校验原生模板、协议转换及渠道覆写都没有在最终请求留下生成参数。
+			for _, key := range []string{"max_tokens", "max_output_tokens", "temperature", "top_p", "generationConfig", "generation_config"} {
+				require.False(t, body.Get(key).Exists(), key)
+			}
+		})
 	}
 }
 

@@ -227,3 +227,11 @@ Key 链式规则最终目标 B 进入原资源、渠道及计费流程；管理�
 理由：沿用第四期主表与现金/成本两视图，不新增表或接口；应收不计入任何合计，避免与代充值订单收入重复统计。各类型的专属字段由后端 `ValidateFinanceExpense` 互斥校验。
 
 代价与验证：新增列带默认值，旧行自动补零值，无需回填；被充值账号以明文保存，财务读取权限可见。SQLite 3.50.4、MySQL 8.4.2、PostgreSQL 14.17 的旧表升级、重复迁移无改表语句、汇总口径与校验由 `model/finance_expense_test.go` 的 `TestFinanceExpenseAccountRechargeAcrossDialects` 覆盖；前端 `expense-ledger.test.tsx` 覆盖分栏与登记提交。未与代充值订单自动关联。
+
+## 2026-12-09 09:04:42 +00:00 — 支出台账开放 Root 修改与删除，已消耗充值锁定金额
+
+背景：第四期支出台账只提供登记与余额更新，没有修改、删除接口，Root 发现录错只能放任或直接改库。用户要求补齐 Root 的改删能力。备选为软删除 / 冲销记录，或只允许改备注；本次选择 Root 专属的整条修改与硬删除，权限边界与号池周期人工配置一致（`RootAuth` + 网页会话，个人访问令牌不可用）。
+
+规则：修改复用 `ValidateFinanceExpense`；充值采购一旦存在余额消耗流水，类型、金额和剩余余额锁定（返回可翻译提示），只能改名称、付款日、备注，避免主记录与流水的前后余额快照矛盾。删除在事务内连同消耗流水一起删除。两项操作都写管理审计 `finance.expense_update/delete`，参数只含编号、类型、名称、金额，不写被充值账号。
+
+代价与验证：硬删除不可恢复，只靠审计日志追溯被删记录的关键字段；锁定记录如需改金额只能删除后重登。三库 `TestFinanceExpenseAccountRechargeAndRootEditsAcrossDialects` 覆盖修改、锁定、删除连带流水；`TestFinanceOverviewPermissions` 覆盖非 Root 改删被拒；前端 `expense-ledger.test.tsx` 覆盖 Root 可见性、回显修改、二次确认删除和锁定只读。

@@ -60,8 +60,9 @@ type legacyFinanceExpense struct {
 }
 
 // 代充值支出：旧库升级两次后旧行保留且新列补零值；实付按付款日计入现金与成本，应收不计入任何合计；
-// 专属字段只允许代充值使用。SQLite 必跑，MySQL/PostgreSQL 通过 TEST_MYSQL_DSN / TEST_POSTGRES_DSN 指向隔离实例。
-func TestFinanceExpenseAccountRechargeAcrossDialects(t *testing.T) {
+// 专属字段只允许代充值使用；Root 修改沿用新建校验，已有消耗流水的充值采购锁定金额与余额，删除连带清理流水。
+// SQLite 必跑，MySQL/PostgreSQL 通过 TEST_MYSQL_DSN / TEST_POSTGRES_DSN 指向隔离实例。
+func TestFinanceExpenseAccountRechargeAndRootEditsAcrossDialects(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			var driver gorm.Dialector
@@ -150,6 +151,45 @@ func TestFinanceExpenseAccountRechargeAcrossDialects(t *testing.T) {
 				_, err := CreateFinanceExpense(invalid)
 				assert.Error(t, err, name)
 			}
+
+			// Root 修改：代充值改成“其他”时专属字段一并清空；把应收改回 0 这类零值也必须写入。
+			edited, err := UpdateFinanceExpense(created.ID, FinanceExpense{Kind: FinanceExpenseOther, Title: "改为其他", AmountCents: 13000, OccurredAt: day})
+			require.NoError(t, err)
+			assert.Equal(t, FinanceExpenseOther, edited.Kind)
+			assert.EqualValues(t, 13000, edited.AmountCents)
+			assert.Zero(t, edited.ReceivableCents)
+			assert.Empty(t, edited.RechargeAccount)
+			// 修改同样走新建校验：其他类型不能带代充值账号；不存在的编号返回错误。
+			_, err = UpdateFinanceExpense(created.ID, FinanceExpense{Kind: FinanceExpenseOther, Title: "x", AmountCents: 1, OccurredAt: day, RechargeAccount: "a@b.c"})
+			assert.Error(t, err)
+			_, err = UpdateFinanceExpense(999999, FinanceExpense{Kind: FinanceExpenseOther, Title: "x", AmountCents: 1, OccurredAt: day})
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+			// 已登记余额消耗的充值采购：可以改名称和备注，但不能改类型、金额或剩余余额。
+			recharge, err := CreateFinanceExpense(FinanceExpense{Kind: FinanceExpenseRecharge, Title: "采购", AmountCents: 10000, OccurredAt: day, RemainingBalanceCents: 10000})
+			require.NoError(t, err)
+			_, err = ConsumeFinanceExpenseBalance(recharge.ID, 6000, day+3600)
+			require.NoError(t, err)
+			locked, err := GetFinanceExpenseSummary(day, day+86400)
+			require.NoError(t, err)
+			for _, item := range locked.Items {
+				assert.Equal(t, item.ID == recharge.ID, item.BalanceLocked, item.Title) // 只有这一笔被锁定。
+			}
+			renamed, err := UpdateFinanceExpense(recharge.ID, FinanceExpense{Kind: FinanceExpenseRecharge, Title: "采购改名", AmountCents: 10000, OccurredAt: day, RemainingBalanceCents: 6000, Note: "补备注"})
+			require.NoError(t, err)
+			assert.Equal(t, "采购改名", renamed.Title)
+			_, err = UpdateFinanceExpense(recharge.ID, FinanceExpense{Kind: FinanceExpenseRecharge, Title: "采购", AmountCents: 9000, OccurredAt: day, RemainingBalanceCents: 6000})
+			assert.ErrorIs(t, err, errFinanceExpenseBalanceLocked)
+
+			// Root 删除：主记录与它的消耗流水一起删除，不留孤儿流水；重复删除返回未找到。
+			deleted, err := DeleteFinanceExpense(recharge.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "采购改名", deleted.Title)
+			var orphans int64
+			require.NoError(t, db.Model(&FinanceExpenseConsumption{}).Where("expense_id = ?", recharge.ID).Count(&orphans).Error)
+			assert.Zero(t, orphans)
+			_, err = DeleteFinanceExpense(recharge.ID)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 		})
 	}
 }

@@ -32,7 +32,10 @@ For commercial licensing, please contact support@quantumnous.com
 // - 代充值的“这单赚了”= 应收 − 实付，只是单笔对照；平台收入仍以代充值订单为准，此处不汇总。
 import type { TFunction } from 'i18next' // 表头文字由调用方传入的 t() 翻译。
 
-import type { StaticDataTableColumn } from '@/components/data-table' // 列结构沿用公共静态表格的约定。
+import {
+  StaticRowActions,
+  type StaticDataTableColumn,
+} from '@/components/data-table' // 行内编辑/删除沿用公共行操作组件。 // 列结构沿用公共静态表格的约定。
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils' // 按盈亏切换文字颜色。 // 百分比按界面语言格式化。
 
@@ -67,7 +70,10 @@ export type ExpenseColumnContext = {
   balanceDrafts: Record<number, string> // 每条充值采购各自的余额草稿，互不覆盖。
   onDraftChange: (id: number, value: string) => void // 按支出编号保存余额草稿。
   onUpdateBalance: (id: number, remainingCents: number) => void // 提交新的剩余余额（分）。
-  updating: boolean // 有一笔余额正在保存时禁用所有更新按钮，避免并发提交。
+  updating: boolean
+  canManage: boolean // 仅 Root 显示修改与删除操作列。
+  onEdit: (item: FinanceExpense) => void
+  onDelete: (item: FinanceExpense) => void // 有一笔余额正在保存时禁用所有更新按钮，避免并发提交。
 }
 
 // 生成各类支出各自的列：每类只放读者真正需要的信息，不再共用一套列导致大片“—”。
@@ -249,5 +255,29 @@ export function expenseColumns(
     },
   ]
 
-  return { subscription, recharge, account_recharge: accountRecharge, other } // 键与后端 kind 枚举一一对应。
+  const columnsByKind = {
+    subscription,
+    recharge,
+    account_recharge: accountRecharge,
+    other,
+  }
+  // Root 在每一类的最后一列获得“修改 / 删除”；其他角色看不到这一列，服务端也会拒绝。
+  if (ctx.canManage) {
+    const actions: Column = {
+      id: 'actions',
+      header: t('Actions'),
+      className: 'w-20',
+      cell: (item) => (
+        <StaticRowActions
+          editLabel={`${t('Edit expense')} ${item.title}`} // 名称带上支出标题，读屏能分清是哪一行。
+          deleteLabel={t('Delete')}
+          menuLabel={`${t('Actions')} ${item.title}`}
+          onEdit={() => ctx.onEdit(item)}
+          onDelete={() => ctx.onDelete(item)}
+        />
+      ),
+    }
+    for (const columns of Object.values(columnsByKind)) columns.push(actions)
+  }
+  return columnsByKind // 键与后端 kind 枚举一一对应。
 }

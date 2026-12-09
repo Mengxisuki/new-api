@@ -17,6 +17,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // 上海 2026-11-01 零点；固定时段让分日断言不依赖运行测试的日期和机器时区。
@@ -291,6 +292,10 @@ func TestFinanceOverviewPermissions(t *testing.T) {
 	engine.POST("/api/finance/pool-subscriptions", middleware.FinanceAuth(), RechargeSessionOnly, middleware.RootAuth(), SaveFinancePoolSubscription)
 	engine.PUT("/api/finance/pool-subscriptions/:id", middleware.FinanceAuth(), RechargeSessionOnly, middleware.RootAuth(), SaveFinancePoolSubscription)
 	engine.DELETE("/api/finance/pool-subscriptions/:id", middleware.FinanceAuth(), RechargeSessionOnly, middleware.RootAuth(), DeleteFinancePoolSubscription)
+	// 支出台账的修改与删除只允许 Root，即使财务角色默认拥有登记写权限也不能改删。
+	require.NoError(t, model.DB.AutoMigrate(&model.FinanceExpense{}, &model.FinanceExpenseConsumption{}))
+	engine.PUT("/api/finance/expenses/:id", middleware.FinanceAuth(), RechargeSessionOnly, middleware.RootAuth(), UpdateFinanceExpense)
+	engine.DELETE("/api/finance/expenses/:id", middleware.FinanceAuth(), RechargeSessionOnly, middleware.RootAuth(), DeleteFinanceExpense)
 	path := fmt.Sprintf("/api/finance/overview?start=%d&end=%d", financeTestDay, financeTestDay+86400)
 	get := func(token, target string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -403,6 +408,21 @@ func TestFinanceOverviewPermissions(t *testing.T) {
 	assert.Contains(t, writePeriod(rootToken, "POST", "/api/finance/pool-subscriptions", `{"name":"","start_time":1,"end_time":2}`).Body.String(), `"success":false`)
 	assert.Contains(t, writePeriod(rootToken, "DELETE", "/api/finance/pool-subscriptions/1", "").Body.String(), `"success":true`)
 	assert.Contains(t, get(rootToken, subPath).Body.String(), `"items":[]`)
+	// 支出：非 Root 的改删一律拒绝且记录不变；Root 可以修改，再删除后记录消失。
+	expense, err := model.CreateFinanceExpense(model.FinanceExpense{Kind: model.FinanceExpenseOther, Title: "Domain", AmountCents: 800, OccurredAt: financeTestDay})
+	require.NoError(t, err)
+	expensePath := fmt.Sprintf("/api/finance/expenses/%d", expense.ID)
+	expenseBody := fmt.Sprintf(`{"kind":"other","title":"Edited domain","amount_cents":900,"occurred_at":%d}`, financeTestDay)
+	for _, token := range []string{financeToken, adminToken, commonToken, raw} {
+		assert.NotEqual(t, http.StatusOK, writePeriod(token, "PUT", expensePath, expenseBody).Code)
+		assert.NotEqual(t, http.StatusOK, writePeriod(token, "DELETE", expensePath, "").Code)
+	}
+	var unchanged model.FinanceExpense
+	require.NoError(t, model.DB.First(&unchanged, expense.ID).Error)
+	assert.Equal(t, "Domain", unchanged.Title)
+	assert.Contains(t, writePeriod(rootToken, "PUT", expensePath, expenseBody).Body.String(), `"title":"Edited domain"`)
+	assert.Contains(t, writePeriod(rootToken, "DELETE", expensePath, "").Body.String(), `"success":true`)
+	assert.ErrorIs(t, model.DB.First(&model.FinanceExpense{}, expense.ID).Error, gorm.ErrRecordNotFound)
 	// Root 单独收回后立即失效，不需要等会话过期。
 	update(finance, `{"finance_overview":{"read":false}}`)
 	assert.Equal(t, http.StatusForbidden, get(financeToken, path).Code)

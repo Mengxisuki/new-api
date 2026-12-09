@@ -544,6 +544,9 @@ const AUDIT_TEMPLATES: Record<string, string> = {
     'Created {{count}} redemption codes named {{name}} ({{quota}} each)',
   'redemption.update': 'Updated a redemption code',
   'redemption.delete': 'Deleted a redemption code',
+  // 财务支出台账：Root 修改或删除一笔支出，标题与编号来自服务端审计参数。
+  'finance.expense_update': 'Updated expense {{title}} (ID: {{id}})',
+  'finance.expense_delete': 'Deleted expense {{title}} (ID: {{id}})',
   'redemption.delete_invalid': 'Deleted invalid redemption codes',
   // Prefill groups
   'prefill_group.create': 'Created a prefill group',

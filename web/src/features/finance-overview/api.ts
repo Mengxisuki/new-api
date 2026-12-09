@@ -137,6 +137,8 @@ const expenseSchema = z.object({
   receivable_cents: z.number().int(),
   recharge_account: z.string(),
   handler: z.string(),
+  // 充值采购已登记过余额消耗时为 true：修改时类型、金额和剩余余额被锁定。
+  balance_locked: z.boolean(),
   note: z.string(),
   created_at: z.number().int(),
   updated_at: z.number().int(),
@@ -160,7 +162,8 @@ export async function getFinanceExpenses(start: number, end: number) {
   return expenseSummarySchema.parse(requireServerSuccess(response.data).data)
 }
 
-export async function createFinanceExpense(input: {
+// 新建与修改共用同一份写入合同；不适用于当前类型的字段由调用方置为零值。
+export type FinanceExpenseInput = {
   kind: FinanceExpense['kind']
   title: string
   amount_cents: number
@@ -172,9 +175,26 @@ export async function createFinanceExpense(input: {
   recharge_account: string
   handler: string
   note: string
-}) {
+}
+
+export async function createFinanceExpense(input: FinanceExpenseInput) {
   const response = await api.post('/api/finance/expenses', input)
   return expenseSchema.parse(requireServerSuccess(response.data).data)
+}
+
+// 修改与删除仅 Root 网页会话可用，服务端逐请求校验，前端隐藏按钮只是体验。
+export async function updateFinanceExpense(
+  id: number,
+  input: FinanceExpenseInput
+) {
+  const response = await api.put(`/api/finance/expenses/${id}`, input)
+  return expenseSchema.parse(requireServerSuccess(response.data).data)
+}
+
+// 删除会连同该支出的余额消耗流水一起移除，且不可恢复，调用前须经二次确认。
+export async function deleteFinanceExpense(id: number) {
+  const response = await api.delete(`/api/finance/expenses/${id}`)
+  requireServerSuccess(response.data)
 }
 
 export async function consumeFinanceExpenseBalance(

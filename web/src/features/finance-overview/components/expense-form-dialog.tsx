@@ -62,12 +62,17 @@ import { toIntlLocale } from '@/i18n/languages' // 界面语言码转合法 Intl
 // 服务端失败统一走公共错误处理，保留后端给出的具体原因。
 import { handleServerError } from '@/lib/handle-server-error'
 
-import { createFinanceExpense, type FinanceExpense } from '../api' // 接口在边界用 zod 解析响应。
+import {
+  createFinanceExpense,
+  updateFinanceExpense,
+  type FinanceExpense,
+} from '../api' // 接口在边界用 zod 解析响应。
 import { EXPENSE_KINDS, formatCNY } from '../constants' // 类型卡片与台账分栏共用同一份元数据。
 import {
   coverageDays,
   createExpenseFormSchema,
   emptyExpenseForm,
+  expenseToForm,
   isYuanAmount,
   toExpensePayload,
   yuanToCents,
@@ -104,8 +109,11 @@ export function ExpenseFormDialog(props: {
   open: boolean // 由台账面板控制开关，便于从“登记一笔支出”按钮打开。
   // 打开时预选的类型，通常是用户当前正在查看的分栏，减少一次选择。
   defaultKind: FinanceExpense['kind']
+  // 传入已有记录即进入 Root 编辑模式：表单回显原值，保存时调用修改接口。
+  expense?: FinanceExpense
   onOpenChange: (open: boolean) => void
 }) {
+  const editing = props.expense
   const { t, i18n } = useTranslation()
   // “每天约多少钱”的提示同样是金额，需要按当前界面语言格式化。
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -114,7 +122,10 @@ export function ExpenseFormDialog(props: {
   const schema = useMemo(() => createExpenseFormSchema(t), [t])
   const form = useForm<ExpenseFormValues>({
     resolver: zodResolver(schema), // 提交时用 schema 校验并把错误挂到对应字段。
-    defaultValues: emptyExpenseForm(props.defaultKind), // 空草稿，只预选类型。
+    // 编辑时回显原记录；新建时是只预选类型的空草稿。
+    defaultValues: editing
+      ? expenseToForm(editing)
+      : emptyExpenseForm(props.defaultKind),
   })
   const errors = form.formState.errors // 每个字段的错误按名称读取。
   // 只订阅会影响界面的字段：类型决定显示哪些框，金额和服务期用于即时换算提示。
@@ -124,19 +135,27 @@ export function ExpenseFormDialog(props: {
   })
   const save = useMutation({
     mutationFn: (values: ExpenseFormValues) =>
-      // 先换算成接口载荷再提交。
-      createFinanceExpense(toExpensePayload(values)),
+      // 先换算成接口载荷再提交；编辑与新建共用同一份载荷换算。
+      editing
+        ? updateFinanceExpense(editing.id, toExpensePayload(values))
+        : createFinanceExpense(toExpensePayload(values)),
     onSuccess: async () => {
       // 先刷新台账再提示成功，避免提示出现时列表仍是旧数据。
       await client.invalidateQueries({ queryKey: ['finance-expenses'] })
       toast.success(t('Saved successfully'))
-      // 清空草稿但保留刚才的类型，连续登记同类支出时不用重复选择。
-      form.reset(emptyExpenseForm(form.getValues('kind')))
+      // 新建后清空草稿但保留刚才的类型，连续登记同类支出时不用重复选择；编辑弹窗关闭即卸载。
+      if (!editing) form.reset(emptyExpenseForm(form.getValues('kind')))
       props.onOpenChange(false)
     },
     onError: (error) => handleServerError(error, t('Failed to save expense')),
   })
 
+  // 已登记过余额消耗的充值采购：类型、金额和剩余余额只读，与服务端锁定规则一致。
+  const locked = Boolean(editing?.balance_locked)
+  // 只读框加浅灰底色，和可编辑的框一眼区分开。
+  const lockedInput = locked
+    ? { readOnly: true, 'aria-readonly': true, className: 'bg-muted/50' }
+    : {}
   // 代充值把“名称/金额”问成“套餐名/实付”，并额外询问应收、账号和办理人。
   const isAccountRecharge = kind === 'account_recharge'
   // 订阅填好服务期后即时换算“共几天、每天约多少钱”，让用户确认日期没有填反或填错月份。
@@ -185,7 +204,7 @@ export function ExpenseFormDialog(props: {
         // 保存结果未知时不允许关闭，避免用户以为没保存而重复登记。
         if (!save.isPending) props.onOpenChange(open)
       }}
-      title={t('Record an expense')} // 与面板上的入口按钮同名，读者知道自己点开了什么。
+      title={editing ? t('Edit expense') : t('Record an expense')} // 与触发按钮同名，读者知道自己点开了什么。
       description={t(
         'Answer the questions below. Dates follow Beijing time and amounts are in CNY.'
       )}
@@ -200,7 +219,7 @@ export function ExpenseFormDialog(props: {
           </Button>
           {/* 回车与点击保存走同一个 submit 流程，校验失败时焦点会跳到第一个出错的框。 */}
           <Button type='submit' form={FORM_ID} disabled={save.isPending}>
-            {t('Save expense')}
+            {editing ? t('Save changes') : t('Save expense')}
           </Button>
         </>
       }
@@ -249,7 +268,7 @@ export function ExpenseFormDialog(props: {
                       <RadioGroupItem
                         id={`expense-kind-${option.value}`} // 供卡片标签关联。
                         value={option.value} // 与后端枚举值一致。
-                        disabled={save.isPending}
+                        disabled={save.isPending || locked}
                       />
                     </Field>
                   </FieldLabel>
@@ -258,6 +277,17 @@ export function ExpenseFormDialog(props: {
             </RadioGroup>
           </FieldSet>
 
+          {/* 锁定说明紧贴在只读字段上方，告诉 Root 为什么改不了、该怎么办。 */}
+          {locked && (
+            <p
+              role='note'
+              className='bg-muted/60 text-foreground/80 rounded-lg px-3 py-2 text-sm'
+            >
+              {t(
+                'This top-up already has balance updates, so its type, amount and remaining balance cannot be changed. Delete it and record it again if they are wrong.'
+              )}
+            </p>
+          )}
           {/* 第二步：所有类型都要填的基本信息；代充值把名称和金额问成“套餐名”和“实付”。 */}
           <div className='grid gap-4 sm:grid-cols-2'>
             {isAccountRecharge
@@ -282,13 +312,13 @@ export function ExpenseFormDialog(props: {
                   'amount',
                   t('Actually paid (CNY)'), // 代充值：金额就是实付。
                   t('What we really paid for this top-up, e.g. 120.00.'),
-                  MONEY_INPUT
+                  { ...MONEY_INPUT, ...lockedInput }
                 )
               : textField(
                   'amount',
                   t('How much did we pay? (CNY)'), // 非代充值的金额问法。
                   t('The full amount that left our account, e.g. 299.00.'),
-                  MONEY_INPUT
+                  { ...MONEY_INPUT, ...lockedInput }
                 )}
             {textField(
               'occurred',
@@ -303,7 +333,7 @@ export function ExpenseFormDialog(props: {
                 t(
                   'The unused balance in the supplier account. Leave empty if nothing has been used yet.'
                 ),
-                MONEY_INPUT
+                { ...MONEY_INPUT, ...lockedInput }
               )}
           </div>
 

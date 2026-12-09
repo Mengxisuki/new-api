@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -35,8 +36,11 @@ type FinanceExpense struct {
 	RechargeAccount string `json:"recharge_account" gorm:"type:varchar(254);default:''"` // 被充值的账号，例如客户邮箱。
 	Handler         string `json:"handler" gorm:"type:varchar(64);default:''"`           // 办理人，记业务员或渠道名称。
 	Note            string `json:"note" gorm:"type:text"`
-	CreatedAt       int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt       int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	// BalanceLocked 不落库：充值采购一旦登记过余额消耗，类型、金额和剩余余额就不能再直接修改，
+	// 否则已写入的消耗流水（前后余额快照）会和主记录对不上。读取汇总时由服务端填充。
+	BalanceLocked bool  `json:"balance_locked" gorm:"-"`
+	CreatedAt     int64 `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt     int64 `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
 // FinanceExpenseConsumption 记录充值采购余额每次减少的差额，保证成本视图可按发生日追溯。
@@ -150,6 +154,77 @@ func ConsumeFinanceExpenseBalance(id int, remaining, consumedAt int64) (*Finance
 	return &expense, nil
 }
 
+// errFinanceExpenseBalanceLocked 是面向管理员的可翻译提示，前端按英文键本地化。
+var errFinanceExpenseBalanceLocked = common.NewMessage("This top-up already has balance updates, so its type, amount and remaining balance cannot be changed")
+
+// UpdateFinanceExpense 由 Root 修正一笔支出的全部业务字段；校验规则与新建完全一致。
+// 已有余额消耗流水的充值采购只允许改名称、付款日和备注，避免主记录与流水快照矛盾。
+// 行锁保证与并发的余额更新串行，不会出现“刚登记消耗、随即被改成别的金额”的竞态。
+func UpdateFinanceExpense(id int, input FinanceExpense) (*FinanceExpense, error) {
+	if id <= 0 || len([]rune(input.Note)) > 5000 {
+		return nil, errors.New("Invalid parameters")
+	}
+	input.Title = strings.TrimSpace(input.Title)
+	input.RechargeAccount, input.Handler = strings.TrimSpace(input.RechargeAccount), strings.TrimSpace(input.Handler)
+	if err := ValidateFinanceExpense(input); err != nil {
+		return nil, err
+	}
+	var expense FinanceExpense
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).First(&expense, id).Error; err != nil {
+			return err // 记录不存在时返回可见错误，提示页面已过期。
+		}
+		if expense.Kind == FinanceExpenseRecharge {
+			var consumed int64
+			if err := tx.Model(&FinanceExpenseConsumption{}).Where("expense_id = ?", id).Count(&consumed).Error; err != nil {
+				return err
+			}
+			locked := input.Kind != expense.Kind || input.AmountCents != expense.AmountCents || input.RemainingBalanceCents != expense.RemainingBalanceCents
+			if consumed > 0 && locked {
+				return errFinanceExpenseBalanceLocked
+			}
+		}
+		// 使用字段映射整体覆盖，确保把某项改回 0 或空串时也会写入，而不是被零值跳过。
+		updates := map[string]any{
+			"kind": input.Kind, "title": input.Title, "amount_cents": input.AmountCents,
+			"occurred_at": input.OccurredAt, "coverage_start": input.CoverageStart, "coverage_end": input.CoverageEnd,
+			"remaining_balance_cents": input.RemainingBalanceCents, "receivable_cents": input.ReceivableCents,
+			"recharge_account": input.RechargeAccount, "handler": input.Handler, "note": input.Note,
+			"updated_at": common.GetTimestamp(),
+		}
+		if err := tx.Model(&FinanceExpense{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return err
+		}
+		return tx.First(&expense, id).Error // 回读最终落库值，返回给前端与审计。
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &expense, nil
+}
+
+// DeleteFinanceExpense 由 Root 删除一笔误登记的支出，连同它的余额消耗流水一起删除，
+// 不留下指向不存在主记录的孤儿流水。返回被删除的记录，供审计日志写明删了什么。
+func DeleteFinanceExpense(id int) (*FinanceExpense, error) {
+	if id <= 0 {
+		return nil, errors.New("Invalid parameters")
+	}
+	var expense FinanceExpense
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).First(&expense, id).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("expense_id = ?", id).Delete(&FinanceExpenseConsumption{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&FinanceExpense{}, id).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &expense, nil
+}
+
 // GetFinanceExpenseSummary 返回现金视图和成本视图；订阅成本按重叠天数线性摊销。
 func GetFinanceExpenseSummary(start, end int64) (*FinanceExpenseSummary, error) {
 	if start <= 0 || end <= start {
@@ -160,6 +235,21 @@ func GetFinanceExpenseSummary(start, end int64) (*FinanceExpenseSummary, error) 
 		return nil, err
 	}
 	result := &FinanceExpenseSummary{Start: start, End: end, Items: items}
+	// 一次查出哪些充值采购已有消耗流水，供前端编辑时锁定金额与余额；不在循环里逐条查询。
+	var rechargeIDs, lockedIDs []int
+	for _, item := range items {
+		if item.Kind == FinanceExpenseRecharge {
+			rechargeIDs = append(rechargeIDs, item.ID)
+		}
+	}
+	if len(rechargeIDs) > 0 {
+		if err := DB.Model(&FinanceExpenseConsumption{}).Where("expense_id IN ?", rechargeIDs).Distinct().Pluck("expense_id", &lockedIDs).Error; err != nil {
+			return nil, err
+		}
+	}
+	for i := range items {
+		items[i].BalanceLocked = slices.Contains(lockedIDs, items[i].ID)
+	}
 	for i := range items {
 		item := &items[i]
 		if item.OccurredAt >= start && item.OccurredAt < end {

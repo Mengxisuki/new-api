@@ -220,6 +220,9 @@ func SetApiRouter(router *gin.Engine) {
 			financeRoute.GET("/expenses", controller.RechargeSessionOnly, middleware.RequirePermission(authz.FinanceRead), controller.GetFinanceExpenses)
 			financeRoute.POST("/expenses", controller.RechargeSessionOnly, middleware.RequirePermission(authz.FinanceWrite), controller.CreateFinanceExpense)
 			financeRoute.POST("/expenses/:id/consume", controller.RechargeSessionOnly, middleware.RequirePermission(authz.FinanceWrite), controller.ConsumeFinanceExpenseBalance)
+			// 修改和删除支出只开放给 Root 网页会话，与号池周期的人工配置保持同一权限边界。
+			financeRoute.PUT("/expenses/:id", controller.RechargeSessionOnly, middleware.RootAuth(), controller.UpdateFinanceExpense)
+			financeRoute.DELETE("/expenses/:id", controller.RechargeSessionOnly, middleware.RootAuth(), controller.DeleteFinanceExpense)
 			financeRoute.GET("/invoices", middleware.RequirePermission(authz.FinanceRead), controller.GetFinanceInvoices)
 			financeRoute.PUT("/invoices/:id/status", middleware.RequirePermission(authz.FinanceWrite), controller.UpdateInvoiceStatus)
 			financeRoute.POST("/invoices/:id/file", middleware.RequirePermission(authz.FinanceWrite), controller.UploadInvoiceFile)

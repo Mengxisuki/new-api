@@ -71,6 +71,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/finance/expenses":              accessTokenSessionRule,
 	"POST /api/finance/expenses":             accessTokenSessionRule,
 	"POST /api/finance/expenses/:id/consume": accessTokenSessionRule,
+	"PUT /api/finance/expenses/:id":          accessTokenSessionRule,
+	"DELETE /api/finance/expenses/:id":       accessTokenSessionRule,
 	// 财务读取与写入另由真实路由分别校验能力。
 	"GET /api/finance/credit/accounts":            accessTokenSessionRule,
 	"GET /api/finance/credit/entries":             accessTokenSessionRule,

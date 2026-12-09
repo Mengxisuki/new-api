@@ -337,8 +337,8 @@ func TestFinanceExpenseRoutesRequireBrowserSession(t *testing.T) {
 		engine.ServeHTTP(response, httptest.NewRequest(route.Method, strings.ReplaceAll(route.Path, ":id", "1"), nil))
 		assert.Equal(t, http.StatusUnauthorized, response.Code)
 	}
-	// 防止接口全部漏注册导致循环空跑，也覆盖登记与余额消耗两种写入。
-	assert.Equal(t, 3, count)
+	// 防止接口全部漏注册导致循环空跑，覆盖读取、登记、余额消耗，以及 Root 修改与删除。
+	assert.Equal(t, 5, count)
 }
 
 // 代充值的每个控制台入口都明确拒绝 PAT，不能遗漏后退到默认规则。

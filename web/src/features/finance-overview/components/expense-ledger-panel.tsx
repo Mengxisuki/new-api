@@ -35,6 +35,7 @@ import { useState } from 'react' // 分栏、弹窗、余额草稿都是面板�
 import { useTranslation } from 'react-i18next' // 所有可见文字经 t() 渲染，支持七种语言。
 
 // 表格、加载与错误状态均复用项目公共组件，保持与财务总览其他面板一致。
+import { ConfirmDialog } from '@/components/confirm-dialog' // 删除前的二次确认，复用通用危险操作弹窗。
 import { StaticDataTable } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
@@ -44,10 +45,13 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs' // 四类支�
 import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper' // 与财务总览其他面板共用同一外框。
 import { toIntlLocale } from '@/i18n/languages' // 金额与条数按界面语言格式化。
 import { formatNumber } from '@/lib/format' // 分栏标签上的条数。
-import { handleServerError } from '@/lib/handle-server-error' // 余额更新失败时保留服务端给出的原因。
+import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles' // Root 角色值。
+import { useAuthStore } from '@/stores/auth-store' // 读取当前登录者角色。 // 余额更新失败时保留服务端给出的原因。
 
 import {
   consumeFinanceExpenseBalance,
+  deleteFinanceExpense,
   getFinanceExpenses,
   type FinanceExpense,
 } from '../api' // 接口函数在边界完成 zod 解析。
@@ -73,6 +77,15 @@ export function ExpenseLedgerPanel(props: {
   // 默认打开“订阅”栏：它是最常见、也最需要看服务期的一类。
   const [kind, setKind] = useState<Kind>('subscription')
   const [dialogOpen, setDialogOpen] = useState(false) // 登记弹窗默认关闭。
+  // 只有 Root 可以修改和删除已登记的支出，与号池周期的人工配置同一权限边界。
+  const canManage = useAuthStore(
+    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
+  )
+  // 正在编辑 / 待确认删除的记录；null 表示没有打开对应弹窗。
+  const [editing, setEditing] = useState<FinanceExpense | null>(null)
+  const [deleting, setDeleting] = useState<FinanceExpense | null>(null)
+  // 确认框开关与目标分开保存：关闭动画期间仍显示原名称和金额，不会闪出空白文案。
+  const [deleteOpen, setDeleteOpen] = useState(false)
   // 每条充值采购独立保存输入中的余额，更新一条不会清掉另一条的草稿。
   const [balanceDrafts, setBalanceDrafts] = useState<Record<number, string>>({})
   // 汇总沿用财务总览的同一日期窗口；请求失败必须可见并可重试，不能当成“没有支出”。
@@ -100,6 +113,16 @@ export function ExpenseLedgerPanel(props: {
     },
     onError: (error) => handleServerError(error, t('Failed to save expense')),
   })
+  // 删除成功后关闭确认框并刷新台账；失败时保留确认框并显示原因，便于重试。
+  const remove = useMutation({
+    mutationFn: (id: number) => deleteFinanceExpense(id),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ['finance-expenses'] })
+      setDeleteOpen(false)
+    },
+    onError: (error) =>
+      handleServerError(error, t('Delete failed. Please retry.')),
+  })
 
   const items = query.data?.items ?? [] // 加载中按空列表处理，分栏条数显示 0。
   // 列定义集中在 expense-ledger-columns，这里只提供运行时上下文。
@@ -113,6 +136,13 @@ export function ExpenseLedgerPanel(props: {
       setBalanceDrafts((current) => ({ ...current, [id]: value })),
     onUpdateBalance: (id, remaining) => consume.mutate({ id, remaining }),
     updating: consume.isPending, // 保存中禁用所有行的更新按钮。
+    canManage,
+    onEdit: setEditing,
+    onDelete: (item) => {
+      remove.reset() // 清掉上一次删除失败的提示。
+      setDeleting(item)
+      setDeleteOpen(true)
+    },
   })
   // 未知类型不会出现（接口在边界用 zod 枚举校验），这里退回第一项只是为了类型收窄。
   const activeKind =
@@ -206,6 +236,45 @@ export function ExpenseLedgerPanel(props: {
           onOpenChange={setDialogOpen} // 取消、保存成功或按 Esc 时关闭。
         />
       )}
+      {/* Root 编辑：条件挂载，每次打开都以所选记录的最新值初始化表单。 */}
+      {editing && (
+        <ExpenseFormDialog
+          key={editing.id}
+          open
+          defaultKind={editing.kind}
+          expense={editing}
+          onOpenChange={(open) => {
+            if (!open) setEditing(null)
+          }}
+        />
+      )}
+      {/* 删除不可恢复：确认文案写明名称、金额，以及余额消耗记录会一并删除。 */}
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={(open) => {
+          if (!open && !remove.isPending) setDeleteOpen(false)
+        }}
+        title={t('Delete expense')}
+        desc={t(
+          'Delete {{title}} ({{amount}})? Its balance update records will be deleted too. This cannot be undone.',
+          {
+            title: deleting?.title,
+            amount: deleting ? formatCNY(deleting.amount_cents, locale) : '',
+          }
+        )}
+        destructive
+        confirmText={t('Delete')}
+        isLoading={remove.isPending}
+        handleConfirm={() => {
+          if (deleting) remove.mutate(deleting.id)
+        }}
+      >
+        {remove.isError && (
+          <p role='alert' className='text-destructive text-sm'>
+            {t('Delete failed. Please retry.')}
+          </p>
+        )}
+      </ConfirmDialog>
     </PanelWrapper>
   )
 }

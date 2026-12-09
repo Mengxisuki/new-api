@@ -24,8 +24,9 @@ import type { TFunction } from 'i18next'
 import { z } from 'zod' // 项目统一的表单校验库。
 
 import { expenseKindSchema, type FinanceExpense } from '../api' // 复用接口里的支出类型枚举。
-// 与号池周期表单共用同一个“YYYY-MM-DD → 上海零点 Unix 秒”换算，非法日期返回 NaN。
 import { subscriptionDay } from '../subscriptions-api'
+// 与号池周期表单共用同一个“YYYY-MM-DD → 上海零点 Unix 秒”换算，非法日期返回 NaN。
+import { formatShanghaiDay } from './range' // 编辑回显时把 Unix 秒还原为上海日期。
 
 // 支出登记表单的校验与提交换算。表单只保存用户看得懂的“元”和“YYYY-MM-DD”，
 // 在提交边界统一换成接口要求的整数分和上海零点 Unix 秒，组件里不再散落换算逻辑。
@@ -173,6 +174,38 @@ export function emptyExpenseForm(
     rechargeAccount: '',
     handler: '',
     note: '',
+  }
+}
+
+// 整数分转回表单里的“元”字符串，固定两位小数，回显时与用户当初输入的写法一致。
+function centsToYuan(cents: number): string {
+  return (cents / 100).toFixed(2)
+}
+
+// 编辑已有支出时把接口记录还原成表单值：金额转元，日期转上海自然日，
+// 订阅结束时间是排他边界，回显最后一天要减一秒。不适用于本类型的字段保持空串。
+export function expenseToForm(expense: FinanceExpense): ExpenseFormValues {
+  const isSubscription = expense.kind === 'subscription'
+  const isAccountRecharge = expense.kind === 'account_recharge'
+  return {
+    kind: expense.kind,
+    title: expense.title,
+    amount: centsToYuan(expense.amount_cents),
+    occurred: formatShanghaiDay(expense.occurred_at),
+    coverageStart: isSubscription
+      ? formatShanghaiDay(expense.coverage_start)
+      : '',
+    coverageEnd: isSubscription
+      ? formatShanghaiDay(expense.coverage_end - 1)
+      : '',
+    remaining:
+      expense.kind === 'recharge'
+        ? centsToYuan(expense.remaining_balance_cents)
+        : '',
+    receivable: isAccountRecharge ? centsToYuan(expense.receivable_cents) : '',
+    rechargeAccount: expense.recharge_account,
+    handler: expense.handler,
+    note: expense.note,
   }
 }
 

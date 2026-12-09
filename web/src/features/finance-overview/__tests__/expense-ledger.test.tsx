@@ -31,6 +31,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 // 只替换统一 api 实例的 GET/POST；分栏、表格、登记表单和金额/日期换算都走真实实现。
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store' // 切换 Root 与普通财务身份。
 
 import { ExpenseLedgerPanel } from '../components/expense-ledger-panel' // 直接挂载台账面板，不经过整页权限逻辑。
 
@@ -47,6 +48,7 @@ const base = {
   receivable_cents: 0, // 非代充值没有应收、账号和办理人。
   recharge_account: '',
   handler: '',
+  balance_locked: false, // 默认没有余额消耗流水，编辑不受限。
 }
 // 虚构台账：一笔 30 天订阅、一笔用掉六成的充值采购、一笔代充值、一笔一次性支出。
 const items = [
@@ -112,7 +114,13 @@ beforeEach(() => {
 afterEach(() => {
   client.clear()
   vi.restoreAllMocks()
+  useAuthStore.getState().auth.reset('complete') // 清掉 Root 登录态。
 })
+
+// 以 Root（超级管理员）身份登录，只有 Root 能看到修改与删除。
+function loginAsRoot() {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+}
 
 // 以给定写权限挂载台账面板，时段固定为 2026 年 11 月。
 function mount(canWrite = true) {
@@ -134,7 +142,7 @@ async function openFormWithBasics(title: string, amount: string) {
     title
   )
   await userEvent.type(
-    within(dialog).getByLabelText('How much did we pay? (CNY)'),
+    within(dialog).getByLabelText('How much did we pay? (CNY)'), // 金额框。
     amount
   )
   fireEvent.change(within(dialog).getByLabelText('Payment date'), {
@@ -280,7 +288,7 @@ test('切换为充值采购后只要求剩余余额，余额超过付款金额�
 
 test('代充值栏列出被充值账号、实付、应收、这单赚了多少和办理人', async () => {
   mount()
-  await screen.findByRole('row', { name: /Cloud server/ })
+  await screen.findByRole('row', { name: /Cloud server/ }) // 等台账加载完再断言。
   // 操作：切到代充值栏。
   await userEvent.click(screen.getByRole('tab', { name: /Account top-up/ })) // 代充值分栏。
   const row = screen.getByRole('row', { name: /ChatGPT Plus monthly/ }) // 按套餐名定位这一行。
@@ -300,7 +308,7 @@ test('登记代充值时询问套餐名、实付、应收、被充值账号与�
   await userEvent.click(
     await screen.findByRole('button', { name: 'Record an expense' })
   )
-  const dialog = await screen.findByRole('dialog')
+  const dialog = await screen.findByRole('dialog') // 编辑弹窗。
   // 操作：先选代充值卡片，名称和金额的标题随之改成“套餐名”和“实付”。
   await userEvent.click(
     within(dialog).getByRole('radio', { name: /Account top-up/ })
@@ -348,4 +356,112 @@ test('登记代充值时询问套餐名、实付、应收、被充值账号与�
     handler: 'Alice', // 办理人原样提交。
     note: '',
   })
+})
+
+test('只有 Root 能看到每行的修改与删除，普通财务账号看不到', async () => {
+  // 未登录 Root：有登记写权限也没有操作列。
+  mount()
+  await screen.findByRole('row', { name: /Cloud server/ })
+  expect(
+    screen.queryByRole('button', { name: /Edit expense/ }) // 没有任何一行出现修改按钮。
+  ).not.toBeInTheDocument()
+})
+
+test('Root 修改订阅：弹窗回显原值，保存时按修改接口提交新的名称', async () => {
+  loginAsRoot() // 以 Root 身份进入。
+  const put = vi
+    .spyOn(api, 'put') // 拦截修改请求。
+    .mockResolvedValue({ data: { success: true, data: items[0] } }) // 修改成功。
+  mount()
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Edit expense Cloud server' }) // 按支出名称定位行内修改按钮。
+  )
+  const dialog = await screen.findByRole('dialog')
+  // 回显：金额转回元，服务期结束日显示为最后一天（11 月 30 日）。
+  expect(
+    within(dialog).getByLabelText('How much did we pay? (CNY)')
+  ).toHaveValue('300.00') // 30000 分回显为 300.00 元。
+  expect(within(dialog).getByLabelText('Service ends on')).toHaveValue(
+    '2026-11-30' // 排他边界减一秒后的最后一天。
+  )
+  const title = within(dialog).getByLabelText('What did we pay for?') // 名称框。
+  await userEvent.clear(title) // 清空原名称。
+  await userEvent.type(title, 'Cloud server (renamed)')
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' })) // 编辑模式的保存按钮。
+
+  await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1)) // 只提交一次。
+  expect(put).toHaveBeenCalledWith(
+    '/api/finance/expenses/1', // 按原记录编号修改。
+    expect.objectContaining({
+      kind: 'subscription', // 类型不变。
+      title: 'Cloud server (renamed)', // 只改了名称。
+      amount_cents: 30000, // 其余字段原样提交。
+      coverage_end: MONTH_END, // 服务期原样提交。
+      note: 'INV-1', // 备注原样提交。
+    })
+  )
+})
+
+test('Root 删除前需二次确认，确认后调用删除接口', async () => {
+  loginAsRoot()
+  const remove = vi
+    .spyOn(api, 'delete') // 拦截删除请求。
+    .mockResolvedValue({ data: { success: true } }) // 删除成功。
+  mount()
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Actions Cloud server' }) // 打开该行的更多操作菜单。
+  )
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' })) // 选择删除。
+  // 确认框写明名称和金额，并提醒余额变化记录会一起删除。
+  const confirm = await screen.findByRole('alertdialog') // 危险操作确认框。
+  expect(
+    within(confirm).getByText(/Cloud server \(CN¥300\.00\)/) // 确认文案含名称与金额。
+  ).toBeInTheDocument()
+  expect(remove).not.toHaveBeenCalled() // 打开确认框本身不删除。
+  await userEvent.click(within(confirm).getByRole('button', { name: 'Delete' })) // 确认删除。
+  await vi.waitFor(() =>
+    expect(remove).toHaveBeenCalledWith('/api/finance/expenses/1')
+  )
+})
+
+test('已登记余额消耗的充值采购：Root 编辑时金额与余额只读并说明原因', async () => {
+  loginAsRoot()
+  // 准备：把充值采购标记为已有余额消耗流水。
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        start: DAY,
+        end: MONTH_END,
+        cash_cents: 0, // 汇总与本用例无关。
+        cost_cents: 0,
+        items: [{ ...items[1], balance_locked: true }], // 只有一笔已锁定的充值采购。
+      },
+    },
+  })
+  mount()
+  await userEvent.click(
+    await screen.findByRole('tab', { name: /Supplier top-up/ })
+  )
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Edit expense Model credits' })
+  )
+  const dialog = await screen.findByRole('dialog')
+  // 结果：金额和剩余余额只读、类型不能切换，名称仍可修改。
+  expect(within(dialog).getByRole('note')).toHaveTextContent(
+    /cannot be changed/
+  )
+  expect(
+    within(dialog).getByLabelText('How much did we pay? (CNY)')
+  ).toHaveAttribute('readonly')
+  expect(
+    within(dialog).getByLabelText('How much is left right now? (CNY)')
+  ).toHaveAttribute('readonly')
+  // Base UI 单选项以 aria-disabled 暴露禁用状态，读屏同样会播报“不可用”。
+  expect(
+    within(dialog).getByRole('radio', { name: /Subscription/ })
+  ).toHaveAttribute('aria-disabled', 'true')
+  expect(
+    within(dialog).getByLabelText('What did we pay for?')
+  ).not.toHaveAttribute('readonly')
 })

@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 // 支出登记弹窗。
 //
 // 填写顺序（与界面从上到下一致）：
-// 1. 这是哪种支出？——订阅 / 充值采购 / 其他，三张带一句话说明的卡片。
+// 1. 这是哪种支出？——订阅 / 充值采购 / 代充值 / 其他，四张带一句话说明的卡片。
 // 2. 基本信息——这笔钱花在什么上、付了多少钱、哪天付的；充值采购另问“现在还剩多少”。
 // 3. 只有订阅才出现服务期——从哪天开始、到哪天结束（含当天），并即时提示“共几天、每天约多少钱”。
 // 4. 备注（可不填）。
@@ -85,6 +85,9 @@ type TextFieldName =
   | 'coverageStart' // 订阅服务开始日
   | 'coverageEnd' // 订阅服务结束日（含当天）
   | 'remaining' // 充值采购的当前剩余余额
+  | 'receivable' // 代充值：客户该付的钱
+  | 'rechargeAccount' // 代充值：被充值的账号
+  | 'handler' // 代充值：办理人
   | 'note' // 备注
 
 // 原生日期框的上限：四位年份，与服务端日期合法范围一致。
@@ -134,6 +137,8 @@ export function ExpenseFormDialog(props: {
     onError: (error) => handleServerError(error, t('Failed to save expense')),
   })
 
+  // 代充值把“名称/金额”问成“套餐名/实付”，并额外询问应收、账号和办理人。
+  const isAccountRecharge = kind === 'account_recharge'
   // 订阅填好服务期后即时换算“共几天、每天约多少钱”，让用户确认日期没有填反或填错月份。
   const days =
     kind === 'subscription' ? coverageDays(coverageStart, coverageEnd) : 0
@@ -218,7 +223,7 @@ export function ExpenseFormDialog(props: {
                   shouldValidate: form.formState.isSubmitted,
                 })
               }
-              className='grid gap-2 sm:grid-cols-3' // 宽屏三张卡片并排，手机上竖排。
+              className='grid gap-2 sm:grid-cols-2' // 宽屏两两并排，四张卡片排成两行；手机上竖排。
             >
               {EXPENSE_KINDS.map((option) => {
                 const Icon = option.icon
@@ -253,22 +258,38 @@ export function ExpenseFormDialog(props: {
             </RadioGroup>
           </FieldSet>
 
-          {/* 第二步：所有类型都要填的基本信息；充值采购额外询问当前剩余余额。 */}
+          {/* 第二步：所有类型都要填的基本信息；代充值把名称和金额问成“套餐名”和“实付”。 */}
           <div className='grid gap-4 sm:grid-cols-2'>
-            {textField(
-              'title',
-              t('What did we pay for?'),
-              t(
-                'A short name you will recognise later, such as Cloud server for November.'
-              ),
-              { maxLength: 160 } // 浏览器即时限制长度，正式校验仍由 schema 完成。
-            )}
-            {textField(
-              'amount',
-              t('How much did we pay? (CNY)'),
-              t('The full amount that left our account, e.g. 299.00.'),
-              MONEY_INPUT
-            )}
+            {isAccountRecharge
+              ? textField(
+                  'title',
+                  t('Package name'), // 代充值：名称就是给客户买的套餐。
+                  t(
+                    'The plan bought for the customer, such as ChatGPT Plus monthly.'
+                  ),
+                  { maxLength: 160 }
+                )
+              : textField(
+                  'title',
+                  t('What did we pay for?'), // 非代充值的通用问法。
+                  t(
+                    'A short name you will recognise later, such as Cloud server for November.'
+                  ),
+                  { maxLength: 160 } // 浏览器即时限制长度，正式校验仍由 schema 完成。
+                )}
+            {isAccountRecharge
+              ? textField(
+                  'amount',
+                  t('Actually paid (CNY)'), // 代充值：金额就是实付。
+                  t('What we really paid for this top-up, e.g. 120.00.'),
+                  MONEY_INPUT
+                )
+              : textField(
+                  'amount',
+                  t('How much did we pay? (CNY)'), // 非代充值的金额问法。
+                  t('The full amount that left our account, e.g. 299.00.'),
+                  MONEY_INPUT
+                )}
             {textField(
               'occurred',
               t('Payment date'),
@@ -286,7 +307,35 @@ export function ExpenseFormDialog(props: {
               )}
           </div>
 
-          {/* 第三步：只有订阅需要服务期，系统按这段天数把费用平均分到每一天。 */}
+          {/* 第三步（代充值）：客户该付多少、给谁充、谁办的；应收只用来和实付对比，不算进收入。 */}
+          {isAccountRecharge && (
+            <div className='bg-muted/40 grid gap-4 rounded-xl border p-4 sm:grid-cols-2'>
+              {textField(
+                'receivable', // 客户应付金额（元）。
+                t('Due from customer (CNY)'), // 标题写明“应收”，与实付区分。
+                t(
+                  'What the customer should pay us for this order. Only used to compare with what we paid.'
+                ),
+                MONEY_INPUT
+              )}
+              {textField(
+                'rechargeAccount', // 被充值的账号。
+                t('Recharged account'), // 例如客户邮箱。
+                t(
+                  'The account that received the top-up, such as the customer email.'
+                ),
+                { maxLength: 254, autoComplete: 'off' } // 客户账号不让浏览器记住或自动填充。
+              )}
+              {textField(
+                'handler', // 办理人。
+                t('Handled by'), // 业务员或渠道。
+                t('Who did the top-up, such as a sales staff name or channel.'),
+                { maxLength: 64 } // 与后端 64 字上限一致。
+              )}
+            </div>
+          )}
+
+          {/* 第三步（订阅）：只有订阅需要服务期，系统按这段天数把费用平均分到每一天。 */}
           {kind === 'subscription' && (
             // 浅色底框把两个服务期日期圈在一起，与上面的“付款日期”明确区分。
             <div className='bg-muted/40 grid gap-4 rounded-xl border p-4 sm:grid-cols-2'>

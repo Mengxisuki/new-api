@@ -22,16 +22,19 @@ For commercial licensing, please contact support@quantumnous.com
 // - 旧版三类支出共用一张表（名称、类型、金额、剩余余额、操作），订阅和其他支出的
 //   “剩余余额”只能显示“—”，充值以外的行还空出操作列，读起来参差不齐。
 // - 现在按类型各配一套列，只放这一类真正需要的信息：
-//   订阅 → 服务期、每天花费、已用天数；充值采购 → 剩余、已用、更新余额；其他 → 金额、付款日。
+//   订阅 → 服务期、每天花费、已用天数；充值采购 → 剩余、已用、更新余额；
+//   代充值 → 被充值账号、实付、应收、这单赚了多少、办理人；其他 → 金额、付款日。
 // - 数据请求、分栏切换和余额草稿状态留在台账面板，本文件是无状态的纯组合，便于单独阅读。
 //
 // 数据约定：
 // - 订阅的 coverage_end 是排他边界（结束日次日零点），展示最后一天时要减一秒。
 // - 充值采购的“已用”= 付款金额 − 当前剩余，二者都来自服务端，不在浏览器累计历史消耗。
+// - 代充值的“这单赚了”= 应收 − 实付，只是单笔对照；平台收入仍以代充值订单为准，此处不汇总。
 import type { TFunction } from 'i18next' // 表头文字由调用方传入的 t() 翻译。
 
 import type { StaticDataTableColumn } from '@/components/data-table' // 列结构沿用公共静态表格的约定。
-import { formatNumber } from '@/lib/format' // 百分比按界面语言格式化。
+import { formatNumber } from '@/lib/format'
+import { cn } from '@/lib/utils' // 按盈亏切换文字颜色。 // 百分比按界面语言格式化。
 
 import type { FinanceExpense } from '../api' // 行数据即接口返回的支出记录。
 import { formatCNY } from '../constants' // 人民币金额格式化。
@@ -67,13 +70,13 @@ export type ExpenseColumnContext = {
   updating: boolean // 有一笔余额正在保存时禁用所有更新按钮，避免并发提交。
 }
 
-// 生成三类支出各自的列：每类只放读者真正需要的信息，不再共用一套列导致大片“—”。
+// 生成各类支出各自的列：每类只放读者真正需要的信息，不再共用一套列导致大片“—”。
 // 返回值按 kind 索引，台账面板根据当前分栏取用。
 export function expenseColumns(
   ctx: ExpenseColumnContext
 ): Record<FinanceExpense['kind'], Column[]> {
   const t = ctx.t // 简化下方大量表头的书写。
-  // 三类共用的第一列：名称 + 备注。
+  // 各类共用的第一列：名称 + 备注（代充值的名称即套餐名）。
   const name: Column = {
     id: 'name', // 列键与翻译分离，切换语言不改变列身份。
     header: t('Name'), // 第一列统一叫“名称”。
@@ -191,6 +194,44 @@ export function expenseColumns(
     })
   }
 
+  // 代充值：名称列即套餐名，“已支付”列即实付；另列账号、应收、差额和办理人，方便逐单核对。
+  const accountRecharge: Column[] = [
+    name,
+    {
+      id: 'account',
+      header: t('Recharged account'),
+      cellClassName: 'break-all', // 邮箱或长账号允许在任意位置换行，不撑宽表格。
+      cell: (item) => item.recharge_account,
+    },
+    paid,
+    {
+      id: 'receivable',
+      header: t('Due from customer'),
+      cellClassName: 'tabular-nums',
+      cell: (item) => formatCNY(item.receivable_cents, ctx.locale), // 客户该付的钱，只作对照。
+    },
+    {
+      id: 'margin',
+      header: t('Earned on this order'),
+      cell: (item) => {
+        const margin = item.receivable_cents - item.amount_cents
+        // 赚钱显示绿色、亏钱显示红色；正负号同时写出，不单靠颜色区分。
+        return (
+          <span
+            className={cn(
+              'font-medium tabular-nums',
+              margin < 0 ? 'text-destructive' : 'text-success'
+            )}
+          >
+            {margin > 0 ? '+' : ''}
+            {formatCNY(margin, ctx.locale)}
+          </span>
+        )
+      },
+    },
+    { id: 'handler', header: t('Handled by'), cell: (item) => item.handler },
+  ]
+
   // 其他支出：一次性花掉，只需要金额和日期。
   const other: Column[] = [
     name,
@@ -208,5 +249,5 @@ export function expenseColumns(
     },
   ]
 
-  return { subscription, recharge, other } // 键与后端 kind 枚举一一对应。
+  return { subscription, recharge, account_recharge: accountRecharge, other } // 键与后端 kind 枚举一一对应。
 }

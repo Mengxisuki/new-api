@@ -21,7 +21,7 @@ For commercial licensing, please contact support@quantumnous.com
 // 为什么单独成文件：
 // - 列定义（expense-ledger-columns.tsx）是普通函数，按类型组合列；
 //   单元格是 React 组件，放在一起会让热更新无法区分组件与普通导出。
-// - 三类支出共用名称、付款两种单元格，集中维护可保证同一列在各分栏里读法完全一致。
+// - 各类支出共用名称、付款两种单元格，集中维护可保证同一列在各分栏里读法完全一致。
 //
 // 展示约定：
 // - 金额一律经 formatCNY 显示人民币，组件不做加减或摊销换算。
@@ -40,7 +40,7 @@ import { formatCNY } from '../constants' // 人民币金额格式化。
 import { isYuanAmount, yuanToCents } from '../lib/expense-form' // 与登记表单共用金额规则。
 import { formatShanghaiDay } from '../lib/range' // 日期按上海自然日显示。
 
-// 名称列：标题加粗，备注作为第二行小字，三类支出共用，保证第一列读法一致。
+// 名称列：标题加粗，备注作为第二行小字，各类支出共用，保证第一列读法一致。
 export function NameCell(props: { item: FinanceExpense }) {
   return (
     // 最小宽度防止窄屏时名称被挤成一字一行。

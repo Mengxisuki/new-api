@@ -16,7 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { CalendarClock, Receipt, Wallet, type LucideIcon } from 'lucide-react'
+import {
+  CalendarClock,
+  Receipt,
+  UserRoundCheck,
+  Wallet,
+  type LucideIcon,
+} from 'lucide-react'
 
 import type { IconBadgeTone } from '@/components/ui/icon-badge'
 import { formatInvoiceAmount } from '@/features/invoices/format'
@@ -85,8 +91,8 @@ export function formatCNY(
   return formatInvoiceAmount(cents / 100, locale)
 }
 
-// 三类支出的展示元数据：支出台账分栏与登记表单的类型卡片共用同一份文案、图标和色调，
-// 保证“订阅/充值采购/其他”在页面各处说法一致。文案字段都是 i18n 键，渲染时经 t() 翻译。
+// 四类支出的展示元数据：支出台账分栏与登记表单的类型卡片共用同一份文案、图标和色调，
+// 保证“订阅/充值采购/代充值/其他”在页面各处说法一致。文案字段都是 i18n 键，渲染时经 t() 翻译。
 // 说明句面向不熟悉财务术语的读者，只讲“这类钱是怎么花掉的”，不出现摊销、确认等术语。
 export const EXPENSE_KINDS: {
   value: FinanceExpense['kind']
@@ -111,6 +117,15 @@ export const EXPENSE_KINDS: {
       'Money put into a supplier account first, then spent bit by bit. Update the balance when it goes down.',
     icon: Wallet,
     tone: 'success',
+  },
+  {
+    value: 'account_recharge',
+    // 与收入侧“代充值”业务线同名：这里记的是为客户办理代充值时我们付出去的钱。
+    labelKey: 'Account top-up',
+    descriptionKey:
+      'What we paid to top up a customer account. It counts as used up on the day it is paid; the amount due from the customer is only noted for comparison.',
+    icon: UserRoundCheck,
+    tone: 'chart-4',
   },
   {
     value: 'other',

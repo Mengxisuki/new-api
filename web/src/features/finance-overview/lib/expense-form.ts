@@ -23,7 +23,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import { z } from 'zod' // 项目统一的表单校验库。
 
-import type { FinanceExpense } from '../api' // 复用接口里的支出类型枚举。
+import { expenseKindSchema, type FinanceExpense } from '../api' // 复用接口里的支出类型枚举。
 // 与号池周期表单共用同一个“YYYY-MM-DD → 上海零点 Unix 秒”换算，非法日期返回 NaN。
 import { subscriptionDay } from '../subscriptions-api'
 
@@ -57,7 +57,7 @@ export function createExpenseFormSchema(t: TFunction) {
   const badAmount = t('Enter an amount with up to two decimal places') // 金额格式错误的统一提示。
   return z
     .object({
-      kind: z.enum(['subscription', 'recharge', 'other']), // 与后端枚举一一对应。
+      kind: expenseKindSchema, // 与接口解析共用同一个枚举。
       title: z
         .string()
         .trim() // 只去首尾空白，保留中间空格与中文原样。
@@ -79,6 +79,10 @@ export function createExpenseFormSchema(t: TFunction) {
       coverageStart: z.string(), // 订阅服务开始日。
       coverageEnd: z.string(), // 订阅服务结束日（含当天）。
       remaining: z.string().trim(), // 充值采购的当前剩余余额（元）。
+      // 代充值专属：客户应付金额（元）、被充值的账号、办理人；其他类型提交时忽略。
+      receivable: z.string().trim(),
+      rechargeAccount: z.string().trim().max(254, t('Maximum 254 characters')),
+      handler: z.string().trim().max(64, t('Maximum 64 characters')),
       // 备注在后端是不限长的文本列，前端不额外设上限。
       note: z.string().trim(),
     })
@@ -103,6 +107,26 @@ export function createExpenseFormSchema(t: TFunction) {
             message: t('The end date must not be earlier than the start date.'),
           })
         }
+      }
+      // 代充值：应收、账号、办理人都必填；应收允许 0（赠送），但必须是合法金额。
+      if (values.kind === 'account_recharge') {
+        if (!isYuanAmount(values.receivable)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['receivable'],
+            message: badAmount,
+          })
+        }
+        for (const path of ['rechargeAccount', 'handler'] as const) {
+          if (values[path] === '') {
+            ctx.addIssue({
+              code: 'custom',
+              path: [path],
+              message: t('Required'),
+            })
+          }
+        }
+        return
       }
       // 剩余余额选填：留空在提交时按“全部未用”处理，只有填了才校验格式和上限。
       if (values.kind !== 'recharge' || values.remaining === '') return
@@ -145,6 +169,9 @@ export function emptyExpenseForm(
     coverageStart: '',
     coverageEnd: '',
     remaining: '',
+    receivable: '',
+    rechargeAccount: '',
+    handler: '',
     note: '',
   }
 }
@@ -160,10 +187,12 @@ export function coverageDays(start: string, end: string): number {
 
 // 表单值换成接口载荷：结束日加一天形成左闭右开区间；
 // 充值采购未填剩余余额时按“尚未使用”处理，即剩余等于付款金额。
-// 非订阅类型的服务期、非充值类型的余额固定为 0，与后端“不适用字段必须为零”的校验一致。
+// 非订阅类型的服务期、非充值类型的余额、非代充值的应收/账号/办理人固定为零值，
+// 与后端“不适用字段必须为零”的校验一致。
 export function toExpensePayload(values: ExpenseFormValues) {
   const amountCents = yuanToCents(values.amount) // 已通过校验，可安全换算。
   const isSubscription = values.kind === 'subscription'
+  const isAccountRecharge = values.kind === 'account_recharge'
   let remaining = 0 // 非充值类型固定为 0。
   if (values.kind === 'recharge') {
     remaining =
@@ -179,6 +208,9 @@ export function toExpensePayload(values: ExpenseFormValues) {
       ? subscriptionDay(values.coverageEnd) + DAY
       : 0, // 排他边界：结束日次日零点。
     remaining_balance_cents: remaining, // 充值采购的剩余余额（分）。
+    receivable_cents: isAccountRecharge ? yuanToCents(values.receivable) : 0, // 代充值的应收（分）。
+    recharge_account: isAccountRecharge ? values.rechargeAccount : '',
+    handler: isAccountRecharge ? values.handler : '',
     note: values.note, // 备注原样提交。
   }
 }

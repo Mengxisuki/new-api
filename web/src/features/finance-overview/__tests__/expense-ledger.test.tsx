@@ -36,7 +36,7 @@ import { ExpenseLedgerPanel } from '../components/expense-ledger-panel' // 直�
 
 const DAY = 1793462400 // 上海 2026-11-01 00:00
 const MONTH_END = DAY + 30 * 86400 // 上海 2026-12-01 00:00，即 11 月 30 日的排他边界。
-// 三类支出共有的字段默认值，单条记录只覆盖与本类相关的字段。
+// 各类支出共有的字段默认值，单条记录只覆盖与本类相关的字段。
 const base = {
   note: '', // 没有备注。
   created_at: DAY,
@@ -44,8 +44,11 @@ const base = {
   coverage_start: 0, // 非订阅类型服务期为 0。
   coverage_end: 0,
   remaining_balance_cents: 0, // 非充值类型余额为 0。
+  receivable_cents: 0, // 非代充值没有应收、账号和办理人。
+  recharge_account: '',
+  handler: '',
 }
-// 虚构台账：一笔 30 天订阅、一笔用掉六成的充值采购、一笔一次性支出。
+// 虚构台账：一笔 30 天订阅、一笔用掉六成的充值采购、一笔代充值、一笔一次性支出。
 const items = [
   {
     ...base,
@@ -66,6 +69,17 @@ const items = [
     amount_cents: 10000, // 100 元。
     occurred_at: DAY,
     remaining_balance_cents: 4000, // 还剩 40 元，已用 60%。
+  },
+  {
+    ...base,
+    id: 4,
+    kind: 'account_recharge', // 第四笔：代充值，实付 120 元、应收 150 元，赚 30 元。
+    title: 'ChatGPT Plus monthly', // 套餐名。
+    amount_cents: 12000, // 实付 120 元。
+    occurred_at: DAY,
+    receivable_cents: 15000, // 应收 150 元。
+    recharge_account: 'buyer@example.com', // 被充值账号。
+    handler: 'Alice', // 办理人。
   },
   {
     ...base,
@@ -230,6 +244,9 @@ test('登记订阅提交时金额换成整数分、结束日按次日零点保�
     coverage_start: DAY,
     coverage_end: MONTH_END,
     remaining_balance_cents: 0, // 订阅没有余额。
+    receivable_cents: 0, // 订阅不带代充值专属字段。
+    recharge_account: '',
+    handler: '',
     note: '',
   })
 })
@@ -259,4 +276,76 @@ test('切换为充值采购后只要求剩余余额，余额超过付款金额�
     )
   ).toBeInTheDocument()
   expect(post).not.toHaveBeenCalled()
+})
+
+test('代充值栏列出被充值账号、实付、应收、这单赚了多少和办理人', async () => {
+  mount()
+  await screen.findByRole('row', { name: /Cloud server/ })
+  // 操作：切到代充值栏。
+  await userEvent.click(screen.getByRole('tab', { name: /Account top-up/ })) // 代充值分栏。
+  const row = screen.getByRole('row', { name: /ChatGPT Plus monthly/ }) // 按套餐名定位这一行。
+  // 结果：账号、实付、应收、差额（150 − 120 = +30）和办理人都在同一行。
+  expect(within(row).getByText('buyer@example.com')).toBeInTheDocument()
+  expect(within(row).getByText('CN¥120.00')).toBeInTheDocument()
+  expect(within(row).getByText('CN¥150.00')).toBeInTheDocument()
+  expect(within(row).getByText('+CN¥30.00')).toBeInTheDocument()
+  expect(within(row).getByText('Alice')).toBeInTheDocument()
+})
+
+test('登记代充值时询问套餐名、实付、应收、被充值账号与办理人，并按分提交', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: items[2] } }) // 返回一条合法的代充值记录。
+  mount()
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Record an expense' })
+  )
+  const dialog = await screen.findByRole('dialog')
+  // 操作：先选代充值卡片，名称和金额的标题随之改成“套餐名”和“实付”。
+  await userEvent.click(
+    within(dialog).getByRole('radio', { name: /Account top-up/ })
+  )
+  await userEvent.type(
+    within(dialog).getByLabelText('Package name'),
+    'ChatGPT Plus monthly'
+  )
+  await userEvent.type(
+    within(dialog).getByLabelText('Actually paid (CNY)'),
+    '120'
+  )
+  fireEvent.change(within(dialog).getByLabelText('Payment date'), {
+    target: { value: '2026-11-01' },
+  })
+  // 先不填账号和办理人直接保存：两个框分别提示必填，不发请求。
+  await userEvent.type(
+    within(dialog).getByLabelText('Due from customer (CNY)'),
+    '150'
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Save expense' }))
+  expect(await within(dialog).findAllByText('Required')).toHaveLength(2)
+  expect(post).not.toHaveBeenCalled()
+
+  // 补齐账号和办理人后再保存。
+  await userEvent.type(
+    within(dialog).getByLabelText('Recharged account'),
+    'buyer@example.com'
+  )
+  await userEvent.type(within(dialog).getByLabelText('Handled by'), 'Alice')
+  await userEvent.click(screen.getByRole('button', { name: 'Save expense' }))
+
+  // 结果：实付与应收都换成整数分，服务期和余额为 0。
+  await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  expect(post).toHaveBeenCalledWith('/api/finance/expenses', {
+    kind: 'account_recharge', // 代充值类型。
+    title: 'ChatGPT Plus monthly',
+    amount_cents: 12000, // 实付 120 元 → 12000 分。
+    occurred_at: DAY,
+    coverage_start: 0, // 代充值没有服务期。
+    coverage_end: 0,
+    remaining_balance_cents: 0,
+    receivable_cents: 15000, // 应收 150 元 → 15000 分。
+    recharge_account: 'buyer@example.com', // 去掉首尾空白后的账号。
+    handler: 'Alice', // 办理人原样提交。
+    note: '',
+  })
 })

@@ -117,15 +117,26 @@ const overviewSchema = z.object({
 export type FinanceOverview = z.infer<typeof overviewSchema>
 
 // 第四期支出记录：现金按发生日，成本按订阅覆盖日或充值消耗日统计。
+// 支出类型是前后端共同的稳定合同；登记表单复用同一枚举，新增类型只需改这一处。
+export const expenseKindSchema = z.enum([
+  'subscription',
+  'recharge',
+  'account_recharge',
+  'other',
+])
 const expenseSchema = z.object({
   id: z.number().int(),
-  kind: z.enum(['subscription', 'recharge', 'other']),
+  kind: expenseKindSchema,
   title: z.string(),
   amount_cents: z.number().int(),
   occurred_at: z.number().int(),
   coverage_start: z.number().int(),
   coverage_end: z.number().int(),
   remaining_balance_cents: z.number().int(),
+  // 仅代充值使用：应收是客户该付的钱（只用于对比毛利，不计入收入），另记被充值账号与办理人。
+  receivable_cents: z.number().int(),
+  recharge_account: z.string(),
+  handler: z.string(),
   note: z.string(),
   created_at: z.number().int(),
   updated_at: z.number().int(),
@@ -143,7 +154,9 @@ export type FinanceExpenseSummary = z.infer<typeof expenseSummarySchema>
 
 // 支出写入只提交业务字段，操作人和时间由后端会话确定。
 export async function getFinanceExpenses(start: number, end: number) {
-  const response = await api.get('/api/finance/expenses', { params: { start, end } })
+  const response = await api.get('/api/finance/expenses', {
+    params: { start, end },
+  })
   return expenseSummarySchema.parse(requireServerSuccess(response.data).data)
 }
 
@@ -155,6 +168,9 @@ export async function createFinanceExpense(input: {
   coverage_start: number
   coverage_end: number
   remaining_balance_cents: number
+  receivable_cents: number
+  recharge_account: string
+  handler: string
   note: string
 }) {
   const response = await api.post('/api/finance/expenses', input)

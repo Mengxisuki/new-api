@@ -17,6 +17,9 @@ type FinanceExpenseInput struct {
 	CoverageStart         int64  `json:"coverage_start"`
 	CoverageEnd           int64  `json:"coverage_end"`
 	RemainingBalanceCents int64  `json:"remaining_balance_cents"`
+	ReceivableCents       int64  `json:"receivable_cents"` // 仅代充值：客户应付金额（分）。
+	RechargeAccount       string `json:"recharge_account"` // 仅代充值：被充值的账号。
+	Handler               string `json:"handler"`          // 仅代充值：办理人。
 	Note                  string `json:"note"`
 }
 
@@ -49,6 +52,7 @@ func CreateFinanceExpense(c *gin.Context) {
 		Kind: input.Kind, Title: input.Title, AmountCents: input.AmountCents,
 		OccurredAt: input.OccurredAt, CoverageStart: input.CoverageStart, CoverageEnd: input.CoverageEnd,
 		RemainingBalanceCents: input.RemainingBalanceCents, Note: input.Note,
+		ReceivableCents: input.ReceivableCents, RechargeAccount: input.RechargeAccount, Handler: input.Handler,
 	})
 	if err != nil {
 		common.ApiError(c, err)

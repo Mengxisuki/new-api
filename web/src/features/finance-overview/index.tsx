@@ -193,7 +193,7 @@ export function FinanceOverviewPage() {
                 step={3}
                 title={t('Where the money went')}
                 description={t(
-                  'What we paid suppliers, split into subscriptions, top-ups and other costs.'
+                  'What we paid out, sorted into subscriptions, supplier top-ups, account top-ups and other costs.'
                 )}
               >
                 <ExpenseLedgerPanel

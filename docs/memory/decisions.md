@@ -219,3 +219,11 @@ Key 链式规则最终目标 B 进入原资源、渠道及计费流程；管理�
 理由：等权平均避免高流量模型掩盖冷门模型故障，与“看每个模型是否可用”的面板目的一致；数据来自已有 `perf_metrics`，不新增表或外部依赖。面板仍沿用 `uptime_kuma_enabled` 作显示开关，Uptime Kuma 分组配置与 `/api/uptime/status` 保留未删，待确认是否下线。
 
 代价与验证：分组平均与广场按请求加权的成功率口径不同，界面文案已注明“各模型平均”。SQLite 3.50.4、MySQL 8.4.2、PostgreSQL 14.17 的 `TestPerformanceAggregationAndFlush` 覆盖新查询；前端 `uptime-panel.test.tsx` 覆盖展示、空状态与重试。实现见 `pkg/perf_metrics/metrics.go` 的 `QueryGroupHealth`、`model/perf_metric.go` 的 `GetPerfMetricGroupTotals`。
+
+## 2026-12-09 07:26:07 +00:00 — 支出台账新增代充值类型，应收只做对照
+
+背景：用户要求“登记一笔支出”增加代充值分类，记录套餐名、实付、应收和充值身份；已确认应收指客户该付我们的钱、身份指被充值账号与办理人、实付在付款当天一次计入成本。备选为另建代充值成本表或关联现有代充值订单自动带出；本次选择在 `finance_expenses` 上新增类型 `account_recharge` 及三列（`receivable_cents`、`recharge_account`、`handler`），套餐名复用 `title`、实付复用 `amount_cents`。
+
+理由：沿用第四期主表与现金/成本两视图，不新增表或接口；应收不计入任何合计，避免与代充值订单收入重复统计。各类型的专属字段由后端 `ValidateFinanceExpense` 互斥校验。
+
+代价与验证：新增列带默认值，旧行自动补零值，无需回填；被充值账号以明文保存，财务读取权限可见。SQLite 3.50.4、MySQL 8.4.2、PostgreSQL 14.17 的旧表升级、重复迁移无改表语句、汇总口径与校验由 `model/finance_expense_test.go` 的 `TestFinanceExpenseAccountRechargeAcrossDialects` 覆盖；前端 `expense-ledger.test.tsx` 覆盖分栏与登记提交。未与代充值订单自动关联。

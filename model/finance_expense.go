@@ -9,11 +9,12 @@ import (
 	"gorm.io/gorm"
 )
 
-// 支出类型决定成本口径：订阅按覆盖日摊销，充值采购按余额消耗，其他支出按发生日计入。
+// 支出类型决定成本口径：订阅按覆盖日摊销，充值采购按余额消耗，其他支出和代充值按发生日计入。
 const (
-	FinanceExpenseSubscription = "subscription"
-	FinanceExpenseRecharge     = "recharge"
-	FinanceExpenseOther        = "other"
+	FinanceExpenseSubscription    = "subscription"
+	FinanceExpenseRecharge        = "recharge"
+	FinanceExpenseOther           = "other"
+	FinanceExpenseAccountRecharge = "account_recharge" // 为客户办理代充值时向上游付出的钱。
 )
 
 // FinanceExpense 是手工登记的采购或订阅支出主记录；金额均为人民币分。
@@ -27,9 +28,15 @@ type FinanceExpense struct {
 	CoverageStart         int64  `json:"coverage_start" gorm:"not null"`
 	CoverageEnd           int64  `json:"coverage_end" gorm:"not null"`
 	RemainingBalanceCents int64  `json:"remaining_balance_cents" gorm:"not null"`
-	Note                  string `json:"note" gorm:"type:text"`
-	CreatedAt             int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt             int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	// 以下三项只属于代充值：Title 记套餐名、AmountCents 记实付。
+	// 应收是客户该付给我们的钱，只用于和实付对比毛利，不计入收入（收入以代充值订单为准）。
+	// 新增列带默认值，升级时已有支出行自动补 0 和空串，不需要回填。
+	ReceivableCents int64  `json:"receivable_cents" gorm:"type:bigint;not null;default:0"`
+	RechargeAccount string `json:"recharge_account" gorm:"type:varchar(254);default:''"` // 被充值的账号，例如客户邮箱。
+	Handler         string `json:"handler" gorm:"type:varchar(64);default:''"`           // 办理人，记业务员或渠道名称。
+	Note            string `json:"note" gorm:"type:text"`
+	CreatedAt       int64  `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt       int64  `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
 // FinanceExpenseConsumption 记录充值采购余额每次减少的差额，保证成本视图可按发生日追溯。
@@ -53,23 +60,38 @@ type FinanceExpenseSummary struct {
 }
 
 // ValidateFinanceExpense 校验所有跨类型约束，防止负金额或倒置覆盖期进入账本。
-func ValidateFinanceExpense(kind, title string, amount, occurred, coverageStart, coverageEnd, remaining int64) error {
-	if title = strings.TrimSpace(title); title == "" || len([]rune(title)) > 160 || amount <= 0 || occurred <= 0 {
+// 每种类型只允许填写自己的专属字段，其他类型的专属字段必须为零值，避免口径混用。
+func ValidateFinanceExpense(e FinanceExpense) error {
+	if title := strings.TrimSpace(e.Title); title == "" || len([]rune(title)) > 160 || e.AmountCents <= 0 || e.OccurredAt <= 0 {
 		return errors.New("Invalid parameters")
 	}
-	if kind != FinanceExpenseSubscription && kind != FinanceExpenseRecharge && kind != FinanceExpenseOther {
+	switch e.Kind {
+	case FinanceExpenseSubscription, FinanceExpenseRecharge, FinanceExpenseOther, FinanceExpenseAccountRecharge:
+	default:
 		return errors.New("Invalid parameters")
 	}
-	if kind == FinanceExpenseSubscription && (coverageStart <= 0 || coverageEnd <= coverageStart) {
+	if e.Kind == FinanceExpenseSubscription && (e.CoverageStart <= 0 || e.CoverageEnd <= e.CoverageStart) {
 		return errors.New("Invalid parameters")
 	}
-	if kind != FinanceExpenseSubscription && (coverageStart != 0 || coverageEnd != 0) {
+	if e.Kind != FinanceExpenseSubscription && (e.CoverageStart != 0 || e.CoverageEnd != 0) {
 		return errors.New("Invalid parameters")
 	}
-	if kind == FinanceExpenseRecharge && (remaining < 0 || remaining > amount) {
+	if e.Kind == FinanceExpenseRecharge && (e.RemainingBalanceCents < 0 || e.RemainingBalanceCents > e.AmountCents) {
 		return errors.New("Invalid parameters")
 	}
-	if kind != FinanceExpenseRecharge && remaining != 0 {
+	if e.Kind != FinanceExpenseRecharge && e.RemainingBalanceCents != 0 {
+		return errors.New("Invalid parameters")
+	}
+	if e.Kind != FinanceExpenseAccountRecharge {
+		// 非代充值不能携带应收、账号或办理人，防止这些数字被误读为其他支出的属性。
+		if e.ReceivableCents != 0 || e.RechargeAccount != "" || e.Handler != "" {
+			return errors.New("Invalid parameters")
+		}
+		return nil
+	}
+	// 代充值：应收可以为 0（赠送），但不能为负；账号和办理人必填，用于事后追溯。
+	account, handler := strings.TrimSpace(e.RechargeAccount), strings.TrimSpace(e.Handler)
+	if e.ReceivableCents < 0 || account == "" || len([]rune(account)) > 254 || handler == "" || len([]rune(handler)) > 64 {
 		return errors.New("Invalid parameters")
 	}
 	return nil
@@ -78,10 +100,12 @@ func ValidateFinanceExpense(kind, title string, amount, occurred, coverageStart,
 // CreateFinanceExpense 创建支出主记录；充值采购可登记已知的初始剩余余额。
 func CreateFinanceExpense(input FinanceExpense) (*FinanceExpense, error) {
 	input.Title = strings.TrimSpace(input.Title)
+	// 账号与办理人只去首尾空白后保存，便于按原样检索。
+	input.RechargeAccount, input.Handler = strings.TrimSpace(input.RechargeAccount), strings.TrimSpace(input.Handler)
 	if len([]rune(input.Note)) > 5000 {
 		return nil, errors.New("Invalid parameters")
 	}
-	if err := ValidateFinanceExpense(input.Kind, input.Title, input.AmountCents, input.OccurredAt, input.CoverageStart, input.CoverageEnd, input.RemainingBalanceCents); err != nil {
+	if err := ValidateFinanceExpense(input); err != nil {
 		return nil, err
 	}
 	if input.Kind == FinanceExpenseSubscription {
@@ -156,7 +180,8 @@ func GetFinanceExpenseSummary(start, end int64) (*FinanceExpenseSummary, error) 
 				return nil, err
 			}
 			result.CostCents += consumed
-		case FinanceExpenseOther:
+		case FinanceExpenseOther, FinanceExpenseAccountRecharge:
+			// 一次性支出：付款当天即全部用掉，代充值的实付也按此口径计入成本。
 			if item.OccurredAt >= start && item.OccurredAt < end {
 				result.CostCents += item.AmountCents
 			}

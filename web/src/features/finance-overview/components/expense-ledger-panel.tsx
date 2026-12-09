@@ -40,7 +40,7 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button' // 标题右侧的登记入口。
 import { IconBadge } from '@/components/ui/icon-badge' // 分栏说明前的类型图标。
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs' // 三类支出的分栏切换。
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs' // 四类支出的分栏切换。
 import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper' // 与财务总览其他面板共用同一外框。
 import { toIntlLocale } from '@/i18n/languages' // 金额与条数按界面语言格式化。
 import { formatNumber } from '@/lib/format' // 分栏标签上的条数。
@@ -59,7 +59,7 @@ import { MoneyTile } from './money-tile' // 与第 1、4 章共用的金额卡�
 type Kind = FinanceExpense['kind'] // 订阅 / 充值采购 / 其他。
 
 // 支出台账：顶部两张卡片分别回答“付出去多少钱”和“实际用掉多少钱”，
-// 下方按订阅 / 充值采购 / 其他三栏分开列出，每栏只显示这类支出真正需要的列，
+// 下方按订阅 / 充值采购 / 代充值 / 其他四栏分开列出，每栏只显示这类支出真正需要的列，
 // 不再把所有类型塞进同一张表导致大片“—”。现金与成本数字都以服务端汇总为准，组件内不互相推导。
 // 输入：start/end 为财务总览当前时段（左闭右开 Unix 秒）；canWrite 决定是否显示登记与更新入口。
 export function ExpenseLedgerPanel(props: {

@@ -1,0 +1,262 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+// 测试范围：财务总览第 3 章“支出台账”的分栏展示与登记表单。
+// 保护的行为：
+// - 三类支出分栏展示，各栏只出现本类需要的列（订阅有服务期，充值有剩余与已用）。
+// - 只读用户看不到登记入口与行内余额更新。
+// - 登记表单的每个日期框都有可见标题与说明；服务期颠倒、余额超过付款时按字段报错且不提交。
+// - 提交时金额按字符串换成整数分，服务期结束日保存为次日零点。
+// 测试数据均为虚构金额，不涉及真实账本。
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+// 日期框用 fireEvent.change 写入：jsdom 的 date 输入不支持逐字键入。
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event' // 文本与点击使用真实事件序列。
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+
+// 只替换统一 api 实例的 GET/POST；分栏、表格、登记表单和金额/日期换算都走真实实现。
+import { api } from '@/lib/api'
+
+import { ExpenseLedgerPanel } from '../components/expense-ledger-panel' // 直接挂载台账面板，不经过整页权限逻辑。
+
+const DAY = 1793462400 // 上海 2026-11-01 00:00
+const MONTH_END = DAY + 30 * 86400 // 上海 2026-12-01 00:00，即 11 月 30 日的排他边界。
+// 三类支出共有的字段默认值，单条记录只覆盖与本类相关的字段。
+const base = {
+  note: '', // 没有备注。
+  created_at: DAY,
+  updated_at: DAY,
+  coverage_start: 0, // 非订阅类型服务期为 0。
+  coverage_end: 0,
+  remaining_balance_cents: 0, // 非充值类型余额为 0。
+}
+// 虚构台账：一笔 30 天订阅、一笔用掉六成的充值采购、一笔一次性支出。
+const items = [
+  {
+    ...base,
+    id: 1,
+    kind: 'subscription', // 第一笔：订阅。
+    title: 'Cloud server',
+    amount_cents: 30000, // 300 元。
+    occurred_at: DAY, // 付款日上海零点。
+    coverage_start: DAY, // 服务开始日上海零点。
+    coverage_end: MONTH_END, // 服务到 11 月 30 日（含）。
+    note: 'INV-1', // 备注显示在名称下方。
+  },
+  {
+    ...base,
+    id: 2,
+    kind: 'recharge', // 第二笔：充值采购。
+    title: 'Model credits',
+    amount_cents: 10000, // 100 元。
+    occurred_at: DAY,
+    remaining_balance_cents: 4000, // 还剩 40 元，已用 60%。
+  },
+  {
+    ...base,
+    id: 3,
+    kind: 'other', // 第三笔：一次性支出。
+    title: 'Domain',
+    amount_cents: 5000,
+    occurred_at: DAY + 86400, // 11 月 2 日付款。
+  },
+]
+
+// 每个用例使用全新的查询缓存，GET 统一返回上面的虚构台账。
+let client: QueryClient
+beforeEach(() => {
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        start: DAY,
+        end: MONTH_END,
+        cash_cents: 45000, // 付出去的钱：汇总值由服务端给出。
+        cost_cents: 41000, // 真正用掉的钱：同样来自服务端。
+        items,
+      },
+    },
+  })
+})
+// 清理缓存与网络替身，用例之间互不影响。
+afterEach(() => {
+  client.clear()
+  vi.restoreAllMocks()
+})
+
+// 以给定写权限挂载台账面板，时段固定为 2026 年 11 月。
+function mount(canWrite = true) {
+  render(
+    <QueryClientProvider client={client}>
+      <ExpenseLedgerPanel start={DAY} end={MONTH_END} canWrite={canWrite} />
+    </QueryClientProvider>
+  )
+}
+
+// 打开登记弹窗并填写所有类型都需要的三项基本信息，返回弹窗容器供后续断言。
+async function openFormWithBasics(title: string, amount: string) {
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Record an expense' })
+  )
+  const dialog = await screen.findByRole('dialog') // 登记弹窗以对话框角色出现。
+  await userEvent.type(
+    within(dialog).getByLabelText('What did we pay for?'),
+    title
+  )
+  await userEvent.type(
+    within(dialog).getByLabelText('How much did we pay? (CNY)'),
+    amount
+  )
+  fireEvent.change(within(dialog).getByLabelText('Payment date'), {
+    target: { value: '2026-11-01' }, // 付款日统一填 11 月 1 日。
+  })
+  return dialog
+}
+
+// 写入订阅服务期的开始与结束日（均为 YYYY-MM-DD，结束日包含当天）。
+function fillCoverage(dialog: HTMLElement, start: string, end: string) {
+  fireEvent.change(within(dialog).getByLabelText('Service starts on'), {
+    target: { value: start }, // 开始日。
+  })
+  fireEvent.change(within(dialog).getByLabelText('Service ends on'), {
+    target: { value: end }, // 结束日。
+  })
+}
+
+test('订阅栏只列订阅并给出服务期、每日花费；切到充值栏显示剩余与已用而不显示服务期', async () => {
+  mount()
+  // 默认打开订阅栏：服务期以“开始 → 最后一天”展示，300 元 / 30 天 = 每天 10 元。
+  const subscriptionRow = await screen.findByRole('row', {
+    name: /Cloud server/,
+  })
+  expect(
+    within(subscriptionRow).getByText('2026-11-01 → 2026-11-30')
+  ).toBeInTheDocument()
+  expect(within(subscriptionRow).getByText('30 days')).toBeInTheDocument() // 总天数含结束日当天。
+  expect(within(subscriptionRow).getByText('CN¥10.00')).toBeInTheDocument() // 每天花费。
+  // 其他类型的记录不会混进订阅栏。
+  expect(screen.queryByText('Model credits')).not.toBeInTheDocument()
+
+  // 切到充值采购栏：剩余 40 元，已用 60 元（60%），且没有服务期这一列。
+  await userEvent.click(screen.getByRole('tab', { name: /Supplier top-up/ }))
+  const rechargeRow = screen.getByRole('row', { name: /Model credits/ }) // 充值采购行。
+  expect(within(rechargeRow).getByText('CN¥40.00')).toBeInTheDocument() // 剩余余额。
+  expect(within(rechargeRow).getByText('CN¥60.00 (60%)')).toBeInTheDocument() // 已用金额与百分比。
+  expect(
+    screen.queryByRole('columnheader', { name: 'Service period' })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByText('Cloud server')).not.toBeInTheDocument() // 订阅记录不会出现在充值栏。
+})
+
+test('没有写权限时不显示登记入口和行内余额更新', async () => {
+  mount(false) // 以只读权限挂载。
+  await screen.findByRole('row', { name: /Cloud server/ }) // 等台账加载完成再断言入口不存在。
+  // 只读用户看不到登记按钮，而不是看到一个点不动的按钮。
+  expect(
+    screen.queryByRole('button', { name: 'Record an expense' })
+  ).not.toBeInTheDocument()
+  // 充值栏同样没有“更新余额”这一列。
+  await userEvent.click(screen.getByRole('tab', { name: /Supplier top-up/ }))
+  expect(
+    screen.queryByRole('columnheader', { name: 'Update balance' })
+  ).not.toBeInTheDocument()
+})
+
+test('登记订阅时每个日期框都有标题和说明，结束日早于开始日时在结束日报错且不提交', async () => {
+  const post = vi.spyOn(api, 'post') // 记录是否发出保存请求。
+  mount()
+  const dialog = await openFormWithBasics('Cloud server', '300')
+  // 三个日期框分别有可见标题与说明，不再只靠浏览器的空白日期占位。
+  expect(
+    within(dialog).getByLabelText('Payment date')
+  ).toHaveAccessibleDescription('The day the money was paid out.')
+  expect(
+    within(dialog).getByLabelText('Service starts on')
+  ).toHaveAccessibleDescription('The first day the service can be used.')
+  // 操作：把结束日填得比开始日早，然后尝试保存。
+  fillCoverage(dialog, '2026-11-10', '2026-11-01') // 结束日比开始日早九天。
+  await userEvent.click(screen.getByRole('button', { name: 'Save expense' }))
+
+  // 结果：错误挂在结束日上并标记为无效，不会发出保存请求。
+  expect(
+    await within(dialog).findByText(
+      'The end date must not be earlier than the start date.'
+    )
+  ).toBeInTheDocument()
+  expect(within(dialog).getByLabelText('Service ends on')).toHaveAttribute(
+    'aria-invalid', // 出错的输入框标记为无效。
+    'true'
+  )
+  expect(post).not.toHaveBeenCalled()
+})
+
+test('登记订阅提交时金额换成整数分、结束日按次日零点保存，并提示每天约多少钱', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: items[0] } }) // 保存成功并返回一条合法记录。
+  mount()
+  // 带小数的金额用来确认换算走字符串拆分，300.5 元必须正好是 30050 分。
+  const dialog = await openFormWithBasics('Cloud server', '300.5')
+  fillCoverage(dialog, '2026-11-01', '2026-11-30') // 整个 11 月。
+  // 填完服务期即时提示天数和每日花费，帮助用户发现填错月份。
+  expect(
+    within(dialog).getByText('30 days in total, about CN¥10.02 per day')
+  ).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Save expense' }))
+
+  // 结束日 11 月 30 日保存为 12 月 1 日零点（左闭右开），其余不适用字段为 0。
+  await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1)) // 只提交一次。
+  expect(post).toHaveBeenCalledWith('/api/finance/expenses', {
+    kind: 'subscription',
+    title: 'Cloud server',
+    amount_cents: 30050, // 300.5 元 → 30050 分，没有浮点误差。
+    occurred_at: DAY,
+    coverage_start: DAY,
+    coverage_end: MONTH_END,
+    remaining_balance_cents: 0, // 订阅没有余额。
+    note: '',
+  })
+})
+
+test('切换为充值采购后只要求剩余余额，余额超过付款金额时拒绝提交', async () => {
+  const post = vi.spyOn(api, 'post')
+  mount()
+  const dialog = await openFormWithBasics('Model credits', '100')
+  // 操作：选择“充值采购”卡片，服务期字段随之消失，出现剩余余额字段。
+  await userEvent.click(
+    within(dialog).getByRole('radio', { name: /Supplier top-up/ })
+  )
+  expect(
+    within(dialog).queryByLabelText('Service starts on')
+  ).not.toBeInTheDocument()
+  // 剩余 120 元比付出的 100 元还多，多半是两个框填反了。
+  await userEvent.type(
+    within(dialog).getByLabelText('How much is left right now? (CNY)'),
+    '120' // 剩余比付款还多。
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Save expense' }))
+
+  // 结果：在余额字段下给出原因，不发出保存请求。
+  expect(
+    await within(dialog).findByText(
+      'The remaining balance cannot be more than the amount paid'
+    )
+  ).toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+})

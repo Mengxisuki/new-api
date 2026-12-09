@@ -325,6 +325,92 @@ func QuerySummaryAll(hours int, groups []string, recentModels ...string) (Summar
 	}, nil
 }
 
+// QueryGroupHealth 按分组汇总窗口内每个模型的成功率与平均延迟，再对组内模型取等权平均。
+// 数据合并已落库计数和尚未刷盘的内存桶，与 QuerySummaryAll 的取数范围一致；
+// groups 限定可见分组，已移除分组的历史计数不会出现在结果里。
+//
+// 口径说明：
+//   - 模型级成功率、延迟按请求数加权（与广场单模型口径一致）；
+//   - 分组级数值对组内模型等权平均，避免高流量模型掩盖冷门模型的故障；
+//   - 计数里同时包含真实用户流量与定时轮测，二者在写入时已不可区分。
+func QueryGroupHealth(hours int, groups []string) (GroupHealthResult, error) {
+	startTs, endTs := queryWindow(time.Now(), hours) // 与其他性能接口共用整点对齐的窗口。
+	allowedGroups := allowedGroupSet(groups)         // 内存桶没有经过 SQL 过滤，需要在这里按分组筛。
+	// 先按（分组, 模型）累计原始计数，最后统一换算比率，避免对已四舍五入的值再求平均。
+	// bucketTs 固定为 0：整个窗口折叠成一个桶，复用 mergeCounters 的累加与零值跳过逻辑。
+	totals := map[bucketKey]counters{}
+	rows, err := model.GetPerfMetricGroupTotals(startTs, endTs, groups)
+	if err != nil {
+		return GroupHealthResult{}, err // 数据库故障必须可见，不能当成“没有数据”。
+	}
+	for _, row := range rows {
+		mergeCounters(totals, bucketKey{model: row.ModelName, group: row.Group}, counters{
+			requestCount:   row.RequestCount,
+			successCount:   row.SuccessCount,
+			totalLatencyMs: row.TotalLatencyMs,
+		})
+	}
+	// 当前小时的计数可能还在内存里，未合并会让面板落后一个刷盘周期。
+	hotBuckets.Range(func(key, value any) bool {
+		k := key.(bucketKey)
+		if k.bucketTs < startTs || k.bucketTs > endTs {
+			return true // 窗口外的桶跳过，继续遍历。
+		}
+		if allowedGroups != nil {
+			if _, ok := allowedGroups[k.group]; !ok {
+				return true // 已移除或不可见的分组不参与。
+			}
+		}
+		mergeCounters(totals, bucketKey{model: k.model, group: k.group}, value.(*atomicBucket).snapshot())
+		return true
+	})
+
+	// 每个分组保留未取整的模型比率用于求平均，展示值单独取两位小数。
+	type groupAccumulator struct {
+		models     []GroupModelHealth
+		rateSum    float64 // 组内各模型成功率之和（百分数，未取整）。
+		latencySum int64   // 组内各模型平均延迟之和（毫秒）。
+	}
+	byGroup := map[string]*groupAccumulator{}
+	for key, total := range totals {
+		acc := byGroup[key.group]
+		if acc == nil {
+			acc = &groupAccumulator{}
+			byGroup[key.group] = acc
+		}
+		rate := successRate(total)                               // mergeCounters 已跳过零请求，这里分母必然大于零。
+		latency := avg(total.totalLatencyMs, total.requestCount) // 失败请求同样计入延迟，与广场口径一致。
+		acc.rateSum += rate
+		acc.latencySum += latency
+		acc.models = append(acc.models, GroupModelHealth{
+			ModelName:    key.model,
+			SuccessRate:  math.Round(rate*100) / 100,
+			AvgLatencyMs: latency,
+		})
+	}
+
+	result := GroupHealthResult{WindowStart: startTs, WindowEnd: endTs, Groups: make([]GroupHealth, 0, len(byGroup))}
+	for group, acc := range byGroup {
+		// 成功率低的模型排在前面，面板首屏就能看到需要处理的模型；同分按名称稳定排序。
+		sort.Slice(acc.models, func(i, j int) bool {
+			if acc.models[i].SuccessRate != acc.models[j].SuccessRate {
+				return acc.models[i].SuccessRate < acc.models[j].SuccessRate
+			}
+			return acc.models[i].ModelName < acc.models[j].ModelName
+		})
+		count := len(acc.models) // 分组只在至少有一个模型时才会创建，count 不为零。
+		result.Groups = append(result.Groups, GroupHealth{
+			Group:        group,
+			SuccessRate:  math.Round(acc.rateSum/float64(count)*100) / 100,
+			AvgLatencyMs: acc.latencySum / int64(count),
+			Models:       acc.models,
+		})
+	}
+	// map 遍历顺序随机，按分组名排序后输出，前端展示与测试断言都稳定。
+	sort.Slice(result.Groups, func(i, j int) bool { return result.Groups[i].Group < result.Groups[j].Group })
+	return result, nil
+}
+
 func mergeModelTotals(totals map[string]counters, modelName string, value counters) {
 	if value.requestCount == 0 {
 		return

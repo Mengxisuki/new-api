@@ -263,6 +263,24 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 			assert.Equal(t, 98.04, combined.Summary.SuccessRate)
 			assert.Equal(t, 99.01, combined.Models[0].SuccessRate)
 
+			// 分组健康度按模型等权平均：a 组 100% 与 0% 的两个模型平均为 50%，
+			// 未启用分组和窗口外的计数不参与；没有可见分组时不返回任何分组。
+			health, err := QueryGroupHealth(24, groups)
+			require.NoError(t, err)
+			assert.Equal(t, start, health.WindowStart)
+			assert.Equal(t, []GroupHealth{
+				{Group: "a", SuccessRate: 50, AvgLatencyMs: 500, Models: []GroupModelHealth{
+					{ModelName: "second-model", SuccessRate: 0, AvgLatencyMs: 0},
+					{ModelName: "test-model", SuccessRate: 100, AvgLatencyMs: 1000},
+				}},
+				{Group: "b", SuccessRate: 0, AvgLatencyMs: 2000, Models: []GroupModelHealth{
+					{ModelName: "test-model", SuccessRate: 0, AvgLatencyMs: 2000},
+				}},
+			}, health.Groups)
+			noGroups, err := QueryGroupHealth(24, []string{})
+			require.NoError(t, err)
+			assert.Empty(t, noGroups.Groups)
+
 			t.Run("recent models are summarized over their status sample hours", func(t *testing.T) {
 				for i := range 26 {
 					require.NoError(t, model.UpsertPerfMetric(&model.PerfMetric{

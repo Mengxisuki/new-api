@@ -21,6 +21,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { FAQPopover } from '@/components/faq-popover'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -241,6 +242,17 @@ export function PublicHeader(props: PublicHeaderProps) {
             <div className='hidden min-w-0 items-center gap-0.5 lg:flex'>
               {links.map((link) => {
                 const isActive = pathname === link.href
+                // “常见问答”不跳转页面，按导航文字样式渲染为弹窗按钮。
+                if (link.popover === 'faq') {
+                  return (
+                    <FAQPopover
+                      key={`${link.title}:${link.href}`}
+                      className='text-muted-foreground hover:text-foreground rounded-lg px-3 py-1.5 text-sm transition-colors duration-200'
+                    >
+                      {t(link.title)}
+                    </FAQPopover>
+                  )
+                }
                 if (link.external) {
                   return (
                     <a
@@ -373,6 +385,20 @@ export function PublicHeader(props: PublicHeaderProps) {
               )
               const transitionStyle = {
                 transitionDelay: mobileOpen ? `${100 + i * 50}ms` : '0ms',
+              }
+              // 移动端全屏菜单同样保留“常见问答”，弹窗层级高于菜单遮罩。
+              if (link.popover === 'faq') {
+                return (
+                  <FAQPopover
+                    key={`${link.title}:${link.href}`}
+                    className={cn(
+                      linkClassName,
+                      'justify-start px-0 text-base'
+                    )}
+                  >
+                    {t(link.title)}
+                  </FAQPopover>
+                )
               }
               if (link.external) {
                 return (

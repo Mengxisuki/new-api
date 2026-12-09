@@ -211,3 +211,11 @@ Key 链式规则最终目标 B 进入原资源、渠道及计费流程；管理�
 选择：新增 `finance_expenses` 主表和 `finance_expense_consumptions` 消耗表。订阅保存覆盖起止日并按重叠天数摊销；充值保存当前剩余余额，余额减少必须单调递减并写入消耗时间与前后快照；其他支出按发生日同时计入现金和成本。支出台账读取复用财务读取权限，创建与余额更新使用财务写权限，并限网页登录会话。
 
 代价与边界：手工余额更新不能自动连接上游供应商；成本期间统计依赖登记消耗时间，历史没有凭证时不从余额猜测。SQLite、后端迁移与核心成本回归、前端类型检查和受影响 lint 已通过；三库支出台账矩阵、完整浏览器闭环和生产发布仍待后续验收。
+
+## 2026-12-09 05:45:35 +00:00 — 控制台运行时间面板改用性能指标分组等权平均
+
+背景：概览「运行时间」原本读取外部 Uptime Kuma 状态页；模型性能指标已接入定时轮测，用户要求改为按分组展示组内模型的平均值。备选为请求量加权平均，或继续保留 Uptime Kuma 并行展示。选择新增 `GET /api/perf-metrics/groups`：按（分组, 模型）汇总窗口内已落库计数与未刷盘内存桶，组内成功率与延迟对各模型等权平均，只统计当前启用分组。
+
+理由：等权平均避免高流量模型掩盖冷门模型故障，与“看每个模型是否可用”的面板目的一致；数据来自已有 `perf_metrics`，不新增表或外部依赖。面板仍沿用 `uptime_kuma_enabled` 作显示开关，Uptime Kuma 分组配置与 `/api/uptime/status` 保留未删，待确认是否下线。
+
+代价与验证：分组平均与广场按请求加权的成功率口径不同，界面文案已注明“各模型平均”。SQLite 3.50.4、MySQL 8.4.2、PostgreSQL 14.17 的 `TestPerformanceAggregationAndFlush` 覆盖新查询；前端 `uptime-panel.test.tsx` 覆盖展示、空状态与重试。实现见 `pkg/perf_metrics/metrics.go` 的 `QueryGroupHealth`、`model/perf_metric.go` 的 `GetPerfMetricGroupTotals`。

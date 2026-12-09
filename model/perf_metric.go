@@ -115,6 +115,37 @@ func GetPerfMetricsSummaryBucketsAll(startTs int64, endTs int64, groups []string
 	return summaries, err
 }
 
+// PerfMetricGroupTotal 是单个模型在单个分组内的窗口累计，供“运行时间”面板按分组求模型平均。
+// Group 显式映射到保留字列 group，三种数据库返回的列名都是 group。
+type PerfMetricGroupTotal struct {
+	ModelName      string `json:"model_name"`                // 广场展示名，与 perf_metrics.model_name 相同。
+	Group          string `json:"group" gorm:"column:group"` // 用户分组；只读取启用分组。
+	RequestCount   int64  `json:"request_count"`             // 窗口内请求总数，大于零才会返回。
+	SuccessCount   int64  `json:"success_count"`             // 其中成功的请求数。
+	TotalLatencyMs int64  `json:"total_latency_ms"`          // 延迟总和，除以请求数得到平均延迟。
+}
+
+// GetPerfMetricGroupTotals 按（模型, 分组）汇总窗口内已落库的计数。
+// groups 为 nil 表示不限分组；空切片表示没有可见分组，直接返回空结果而不是查全表。
+func GetPerfMetricGroupTotals(startTs int64, endTs int64, groups []string) ([]PerfMetricGroupTotal, error) {
+	var totals []PerfMetricGroupTotal
+	// 显式传入空分组列表时，SQL 的 IN () 在部分数据库会报错，直接返回空结果。
+	if groups != nil && len(groups) == 0 {
+		return totals, nil
+	}
+	query := DB.Model(&PerfMetric{}).
+		Select("model_name, "+commonGroupCol+", SUM(request_count) AS request_count, SUM(success_count) AS success_count, SUM(total_latency_ms) AS total_latency_ms").
+		Where("bucket_ts >= ? AND bucket_ts <= ?", startTs, endTs) // 时间桶起点落在窗口内即计入。
+	if groups != nil {
+		query = query.Where(commonGroupCol+" IN ?", groups) // 保留字列名按数据库方言引用。
+	}
+	err := query.
+		Group("model_name, " + commonGroupCol). // 三种数据库都支持按两列分组。
+		Having("SUM(request_count) > 0").       // 没有请求的组合不返回，避免出现 0/0。
+		Scan(&totals).Error
+	return totals, err
+}
+
 // GetRecentPerfMetricSuccessBuckets reads the latest nonempty hours within
 // the supplied history window, independently of the summary's reporting window.
 func GetRecentPerfMetricSuccessBuckets(modelName string, startTs int64, endTs int64, groups []string, limit int) ([]PerfMetricSummaryBucket, error) {

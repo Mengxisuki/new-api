@@ -16,9 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { CalendarClock, Receipt, Wallet, type LucideIcon } from 'lucide-react'
+
+import type { IconBadgeTone } from '@/components/ui/icon-badge'
 import { formatInvoiceAmount } from '@/features/invoices/format'
 
-import type { FinanceDaily } from './api'
+import type { FinanceDaily, FinanceExpense } from './api'
 
 // 四条业务线的固定顺序与配色：颜色跟随业务线本身，不随金额排名变化，
 // 这样切换时段后同一条业务线始终是同一种颜色。
@@ -81,3 +84,40 @@ export function formatCNY(
 ): string {
   return formatInvoiceAmount(cents / 100, locale)
 }
+
+// 三类支出的展示元数据：支出台账分栏与登记表单的类型卡片共用同一份文案、图标和色调，
+// 保证“订阅/充值采购/其他”在页面各处说法一致。文案字段都是 i18n 键，渲染时经 t() 翻译。
+// 说明句面向不熟悉财务术语的读者，只讲“这类钱是怎么花掉的”，不出现摊销、确认等术语。
+export const EXPENSE_KINDS: {
+  value: FinanceExpense['kind']
+  labelKey: string
+  descriptionKey: string
+  icon: LucideIcon
+  tone: IconBadgeTone
+}[] = [
+  {
+    value: 'subscription',
+    labelKey: 'Subscription',
+    descriptionKey:
+      'Paid in advance for a stretch of service. The cost is shared evenly across every day.',
+    icon: CalendarClock,
+    tone: 'info',
+  },
+  {
+    value: 'recharge',
+    // 不复用收入侧的“Account top-up（代充值）”：这里是我们向供应商充值，方向相反。
+    labelKey: 'Supplier top-up',
+    descriptionKey:
+      'Money put into a supplier account first, then spent bit by bit. Update the balance when it goes down.',
+    icon: Wallet,
+    tone: 'success',
+  },
+  {
+    value: 'other',
+    labelKey: 'Other',
+    descriptionKey:
+      'One-off payments that count as used up on the day they are paid.',
+    icon: Receipt,
+    tone: 'warning',
+  },
+]

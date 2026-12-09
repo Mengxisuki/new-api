@@ -18,7 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 
-import type { PerformanceMetricsData, PerfSummaryAllData } from './types'
+import type {
+  PerfGroupHealthData,
+  PerformanceMetricsData,
+  PerfSummaryAllData,
+} from './types'
 
 export async function getPerfMetricsSummary(
   hours = 24,
@@ -40,6 +44,16 @@ export async function getPerfMetrics(
       model: modelName,
       hours,
     },
+  })
+  return res.data
+}
+
+// 按分组汇总各模型成功率与延迟，供控制台“运行时间”面板展示组内平均。
+export async function getPerfMetricsGroups(
+  hours = 24
+): Promise<PerfGroupHealthData> {
+  const res = await api.get<PerfGroupHealthData>('/api/perf-metrics/groups', {
+    params: { hours },
   })
   return res.data
 }

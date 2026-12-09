@@ -20,6 +20,7 @@ import { Link } from '@tanstack/react-router'
 import { Menu } from 'lucide-react'
 import { useMemo } from 'react'
 
+import { FAQPopover } from '@/components/faq-popover'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -29,7 +30,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 
-import { type TopNavLink } from '../types'
+import type { TopNavLink } from '../types'
 
 type TopNavProps = React.HTMLAttributes<HTMLElement> & {
   links: TopNavLink[]
@@ -63,8 +64,10 @@ export function TopNav({ className, links, ...props }: TopNavProps) {
             <Menu />
           </DropdownMenuTrigger>
           <DropdownMenuContent side='bottom' align='start'>
-            {normalizedLinks.map(
-              ({ title, href, isActive, disabled, external }) => (
+            {/* 弹窗入口放进下拉菜单会随菜单关闭被卸载，因此移动端菜单只列跳转链接。 */}
+            {normalizedLinks
+              .filter((link) => !link.popover)
+              .map(({ title, href, isActive, disabled, external }) => (
                 <DropdownMenuItem
                   key={`${title}-${href}`}
                   render={
@@ -88,8 +91,7 @@ export function TopNav({ className, links, ...props }: TopNavProps) {
                     )
                   }
                 ></DropdownMenuItem>
-              )
-            )}
+              ))}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -102,27 +104,40 @@ export function TopNav({ className, links, ...props }: TopNavProps) {
         )}
         {...props}
       >
-        {normalizedLinks.map(({ title, href, isActive, disabled, external }) =>
-          external ? (
-            <a
-              key={`${title}-${href}`}
-              href={href}
-              target='_blank'
-              rel='noopener noreferrer'
-              className={`hover:text-primary text-sm font-medium transition-colors ${isActive ? '' : 'text-muted-foreground'}`}
-            >
-              {title}
-            </a>
-          ) : (
-            <Link
-              key={`${title}-${href}`}
-              to={href}
-              disabled={disabled}
-              className={`hover:text-primary text-sm font-medium transition-colors ${isActive ? '' : 'text-muted-foreground'}`}
-            >
-              {title}
-            </Link>
-          )
+        {normalizedLinks.map(
+          ({ title, href, isActive, disabled, external, popover }) => {
+            // 弹窗入口与链接共用文字样式，保证“文档”和“常见问答”在导航里外观一致。
+            if (popover === 'faq') {
+              return (
+                <FAQPopover
+                  key={`${title}-${href}`}
+                  className='text-muted-foreground hover:text-primary px-0 text-sm transition-colors'
+                >
+                  {title}
+                </FAQPopover>
+              )
+            }
+            return external ? (
+              <a
+                key={`${title}-${href}`}
+                href={href}
+                target='_blank'
+                rel='noopener noreferrer'
+                className={`hover:text-primary text-sm font-medium transition-colors ${isActive ? '' : 'text-muted-foreground'}`}
+              >
+                {title}
+              </a>
+            ) : (
+              <Link
+                key={`${title}-${href}`}
+                to={href}
+                disabled={disabled}
+                className={`hover:text-primary text-sm font-medium transition-colors ${isActive ? '' : 'text-muted-foreground'}`}
+              >
+                {title}
+              </Link>
+            )
+          }
         )}
       </nav>
     </>

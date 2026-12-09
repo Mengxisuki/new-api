@@ -85,6 +85,29 @@ type SummaryAllResult struct {
 	RecentSuccessSeries map[string][]SuccessRatePoint `json:"recent_success_series,omitempty"`
 }
 
+// GroupModelHealth 是分组内单个模型在窗口内的表现，来自真实流量与定时轮测共同写入的计数。
+type GroupModelHealth struct {
+	ModelName    string  `json:"model_name"`
+	SuccessRate  float64 `json:"success_rate"`
+	AvgLatencyMs int64   `json:"avg_latency_ms"`
+}
+
+// GroupHealth 是一个分组的整体表现：成功率和延迟取组内各模型的算术平均，
+// 每个模型等权，避免高流量模型掩盖冷门模型的故障。
+type GroupHealth struct {
+	Group        string             `json:"group"`
+	SuccessRate  float64            `json:"success_rate"`
+	AvgLatencyMs int64              `json:"avg_latency_ms"`
+	Models       []GroupModelHealth `json:"models"`
+}
+
+// GroupHealthResult 是控制台“运行时间”面板的按分组汇总，窗口与其他性能接口共用整点对齐规则。
+type GroupHealthResult struct {
+	WindowStart int64         `json:"window_start"`
+	WindowEnd   int64         `json:"window_end"`
+	Groups      []GroupHealth `json:"groups"`
+}
+
 type bucketKey struct {
 	model    string
 	group    string

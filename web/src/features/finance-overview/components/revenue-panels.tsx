@@ -171,13 +171,18 @@ export function RevenueBreakdown(props: { data: FinanceOverview }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const data = props.data
+  // 色块与趋势图使用同一业务线颜色，读者可以把表格行和图上的颜色直接对上。
+  const { resolvedTheme } = useChartTheme()
+  const percent = (cents: number) =>
+    data.received_cents > 0 ? (cents / data.received_cents) * 100 : 0
   const share = (cents: number) =>
     data.received_cents > 0
-      ? `${formatNumber(Math.round((cents / data.received_cents) * 1000) / 10, locale)}%`
+      ? `${formatNumber(Math.round(percent(cents) * 10) / 10, locale)}%`
       : '—'
   const lines = REVENUE_LINES.map((line) => ({
     label: t(line.labelKey),
     cents: data[line.key],
+    color: resolvedTheme === 'dark' ? line.dark : line.light,
   }))
 
   return (
@@ -195,7 +200,17 @@ export function RevenueBreakdown(props: { data: FinanceOverview }) {
             {
               id: 'line',
               header: t('Business line'),
-              cell: (row) => row.label,
+              cell: (row) => (
+                <span className='flex items-center gap-2'>
+                  {/* 颜色随业务线固定，值来自常量表，只能用内联样式传给色块。 */}
+                  <span
+                    aria-hidden='true'
+                    className='size-2.5 shrink-0 rounded-sm'
+                    style={{ backgroundColor: row.color }}
+                  />
+                  {row.label}
+                </span>
+              ),
             },
             {
               id: 'amount',
@@ -207,7 +222,21 @@ export function RevenueBreakdown(props: { data: FinanceOverview }) {
               id: 'share',
               header: t('Share'),
               cellClassName: 'tabular-nums',
-              cell: (row) => share(row.cents),
+              // 占比数字旁加一条同色细条，不用读数字也能比较大小。
+              cell: (row) => (
+                <span className='flex items-center gap-2'>
+                  <span className='bg-muted h-1.5 w-16 overflow-hidden rounded-full'>
+                    <span
+                      className='block h-full rounded-full'
+                      style={{
+                        width: `${percent(row.cents)}%`,
+                        backgroundColor: row.color,
+                      }}
+                    />
+                  </span>
+                  {share(row.cents)}
+                </span>
+              ),
             },
           ]}
         />

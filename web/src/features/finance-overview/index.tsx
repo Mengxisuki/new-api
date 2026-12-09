@@ -32,10 +32,11 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { getFinanceOverview } from './api'
 import { CreditPanel, TodoPanel } from './components/credit-panels'
-import { ManualFinancePanel } from './components/manual-finance-panel'
-import { OverviewMetrics } from './components/overview-metrics'
-import { RevenueBreakdown, RevenueTrend } from './components/revenue-panels'
 import { ExpenseLedgerPanel } from './components/expense-ledger-panel'
+import { FinanceSection } from './components/finance-section'
+import { ManualFinancePanel } from './components/manual-finance-panel'
+import { MoneyHeldSummary, MoneyInSummary } from './components/overview-metrics'
+import { RevenueBreakdown, RevenueTrend } from './components/revenue-panels'
 import { SubscriptionGantt } from './components/subscription-gantt'
 import {
   MAX_RANGE_DAYS,
@@ -161,28 +162,69 @@ export function FinanceOverviewPage() {
           {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
           {query.isLoading && <LoadingState />}
           {query.data && !query.isError && range && (
+            // 整页按“赚了多少 → 钱从哪来 → 钱花到哪 → 还没到手 → 待办和明细”五章排列，
+            // 每章一个带序号的大白话标题和一句解释，先给结论数字，再给图表和明细。
             <div
               className={cn(
-                'space-y-4 transition-opacity',
+                'space-y-8 transition-opacity',
                 query.isPlaceholderData && 'opacity-60'
               )}
             >
-              <OverviewMetrics data={query.data} />
-              <RevenueTrend data={query.data} />
-              <RevenueBreakdown data={query.data} />
-              <ManualFinancePanel
-                key={`${query.data.start}:${query.data.end}`}
-                data={query.data}
-              />
-              <ExpenseLedgerPanel
-                start={query.data.start}
-                end={query.data.end}
-                canWrite={canWriteExpenses}
-              />
-              <div className='grid gap-3 xl:grid-cols-[2fr_1fr]'>
+              <FinanceSection
+                step={1}
+                title={t('How much we earned')}
+                description={t(
+                  'Money received, minus money given back, is what we actually earned.'
+                )}
+              >
+                <MoneyInSummary data={query.data} />
+              </FinanceSection>
+              <FinanceSection
+                step={2}
+                title={t('Where the money came from')}
+                description={t(
+                  'Each color is one kind of income. Switch to the table to see exact amounts for each day.'
+                )}
+              >
+                <RevenueTrend data={query.data} />
+                <RevenueBreakdown data={query.data} />
+              </FinanceSection>
+              <FinanceSection
+                step={3}
+                title={t('Where the money went')}
+                description={t(
+                  'What we paid suppliers, split into subscriptions, top-ups and other costs.'
+                )}
+              >
+                <ExpenseLedgerPanel
+                  start={query.data.start}
+                  end={query.data.end}
+                  canWrite={canWriteExpenses}
+                />
+              </FinanceSection>
+              <FinanceSection
+                step={4}
+                title={t('Money not in hand yet')}
+                description={t(
+                  'Money customers still owe us, or value still sitting in balances. None of it counts as income yet.'
+                )}
+              >
+                <MoneyHeldSummary data={query.data} />
                 <CreditPanel data={query.data} />
+              </FinanceSection>
+              <FinanceSection
+                step={5}
+                title={t('To-dos and records')}
+                description={t(
+                  'Things waiting to be handled, plus manual records for checking the books.'
+                )}
+              >
                 <TodoPanel data={query.data} />
-              </div>
+                <ManualFinancePanel
+                  key={`${query.data.start}:${query.data.end}`}
+                  data={query.data}
+                />
+              </FinanceSection>
             </div>
           )}
           {/* 周期独立查询，收入为空或失败时仍可管理未来号池订阅。 */}

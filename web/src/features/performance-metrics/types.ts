@@ -75,3 +75,27 @@ export type PerfSummaryAllData = {
     recent_success_series?: Record<string, SuccessRatePoint[]>
   }
 }
+
+// 控制台“运行时间”面板的分组健康度：组内各模型等权平均，数据含真实流量与定时轮测。
+export type PerfGroupModelHealth = {
+  model_name: string
+  success_rate: number
+  avg_latency_ms: number
+}
+
+export type PerfGroupHealth = {
+  group: string
+  success_rate: number
+  avg_latency_ms: number
+  models: PerfGroupModelHealth[]
+}
+
+export type PerfGroupHealthData = {
+  success: boolean
+  message?: string
+  data: {
+    window_start: number
+    window_end: number
+    groups: PerfGroupHealth[]
+  }
+}

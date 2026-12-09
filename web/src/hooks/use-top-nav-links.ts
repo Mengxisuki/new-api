@@ -29,6 +29,8 @@ export type TopNavLink = {
   disabled?: boolean
   requiresAuth?: boolean
   external?: boolean
+  // 非跳转入口：渲染为弹窗按钮而不是链接，href 只作列表键。
+  popover?: 'faq'
 }
 
 /**
@@ -93,6 +95,11 @@ export function useTopNavLinks(): TopNavLink[] {
     } else {
       links.push({ title: t('Docs'), href: '/docs' })
     }
+  }
+
+  // FAQ 紧跟文档，点击弹出问答小窗；跟随控制台“常见问答”开关，状态未加载时不显示，避免闪现后消失。
+  if (status && status.faq_enabled !== false) {
+    links.push({ title: t('FAQ'), href: '#faq', popover: 'faq' })
   }
 
   // About

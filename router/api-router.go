@@ -353,6 +353,16 @@ func SetApiRouter(router *gin.Engine) {
 		handlePermissionRoute(apiRouter.Group("", middleware.AdminAuth()), http.MethodGet, "/task_plugin_options", authz.TaskPluginBind, controller.GetTaskPluginOptions)
 		registerChannelRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
+		// 桌面客户端授权：确认只接受网页会话，换取为匿名 + PKCE，撤销只允许令牌注销自己。
+		desktopRoute := apiRouter.Group("/desktop")
+		desktopRoute.Use(middleware.DisableCache())
+		{
+			desktopRoute.GET("/authorize", middleware.UserAuth(), controller.GetDesktopAuthorization)
+			desktopRoute.POST("/authorize", middleware.UserAuth(), middleware.CriticalRateLimit(), controller.DesktopAuthorize)
+			desktopRoute.POST("/token", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.ExchangeDesktopToken)
+			desktopRoute.DELETE("/token", middleware.UserAuth(), controller.RevokeDesktopToken)
+		}
+
 		tokenRoute := apiRouter.Group("/token")
 		tokenRoute.Use(middleware.UserAuth())
 		tokenRoute.Use(middleware.TokenOperationAudit())

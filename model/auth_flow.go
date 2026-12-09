@@ -30,8 +30,10 @@ const (
 	AuthFlowPurposeTwoFASetup        = "2fa_setup"
 	AuthFlowPurposeSecurityProof     = "security_proof"
 	AuthFlowPurposeEmailBinding      = "email_binding"
-	AuthFlowTokenBytes               = 32
-	AuthFlowDefaultCleanupRetention  = 24 * time.Hour
+	// 桌面客户端授权 code：绑定 PKCE challenge 与回环回调地址，只能换取一次 PAT。
+	AuthFlowPurposeDesktopAuthorize = "desktop_authorize"
+	AuthFlowTokenBytes              = 32
+	AuthFlowDefaultCleanupRetention = 24 * time.Hour
 )
 
 var (

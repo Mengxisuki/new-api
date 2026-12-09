@@ -50,6 +50,8 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/user/login/encryption-key",
 	"POST /api/user/login",
 	"POST /api/user/login/2fa",
+	// 桌面端凭一次性 code 与 PKCE verifier 换取令牌，请求时尚无任何控制台凭据。
+	"POST /api/desktop/token",
 	"POST /api/user/login/verify",
 	"POST /api/user/login/passkey/begin",
 	"POST /api/user/login/passkey/finish",

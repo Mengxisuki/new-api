@@ -151,29 +151,9 @@ func CreateAccessToken(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccessTokenGenerate, Context: proofContext}) == nil {
 		return
 	}
-	suffix, err := common.GenerateRandomCharsKey(43)
+	raw, token, err := issueUserAccessToken(identity.UserID, name, scopes, req.ExpiresAt)
 	if err != nil {
-		writeSecurityOperationError(c, err)
-		return
-	}
-	raw := model.AccessTokenPrefix + suffix
-	token := &model.UserAccessToken{
-		Name:      name,
-		TokenHash: model.AccessTokenFingerprint(raw),
-		TokenHint: model.AccessTokenHint(raw),
-		ExpiresAt: req.ExpiresAt,
-		CreatedAt: now,
-	}
-	if err := token.SetScopes(scopes); err != nil {
-		writeSecurityOperationError(c, err)
-		return
-	}
-	if err := model.CreateUserAccessToken(identity.UserID, token, service.AccessTokenMaxPerUser); err != nil {
-		if errors.Is(err, model.ErrAccessTokenLimit) {
-			writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_LIMIT", "You can create at most {{count}} access tokens", map[string]any{"count": service.AccessTokenMaxPerUser})
-			return
-		}
-		writeSecurityOperationError(c, err)
+		writeAccessTokenIssueError(c, err)
 		return
 	}
 	recordUserSecurityAudit(c, identity.UserID, "access_token.generate", map[string]any{

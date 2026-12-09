@@ -309,16 +309,20 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/authz/catalog": accessTokenScopeRule("user:read"),
 
 	// router/api-router.go: /api/token
-	"GET /api/token/":            accessTokenScopeRule("api_key:read"),
-	"GET /api/token/search":      accessTokenScopeRule("api_key:read"),
-	"GET /api/token/auto-groups": accessTokenScopeRule("api_key:read"),
-	"GET /api/token/:id":         accessTokenScopeRule("api_key:read"),
-	"POST /api/token/:id/key":    accessTokenScopeRule("api_key:reveal"),
-	"POST /api/token/":           accessTokenScopeRule("api_key:write"),
-	"PUT /api/token/":            accessTokenScopeRule("api_key:write"),
-	"DELETE /api/token/:id":      accessTokenScopeRule("api_key:write"),
-	"POST /api/token/batch":      accessTokenScopeRule("api_key:write"),
-	"POST /api/token/batch/keys": accessTokenScopeRule("api_key:reveal"),
+	// 桌面授权确认等同签发长期凭据，只接受网页会话；令牌注销自己不需要额外 scope。
+	"GET /api/desktop/authorize":  accessTokenSessionRule,
+	"POST /api/desktop/authorize": accessTokenSessionRule,
+	"DELETE /api/desktop/token":   accessTokenAnyRule,
+	"GET /api/token/":             accessTokenScopeRule("api_key:read"),
+	"GET /api/token/search":       accessTokenScopeRule("api_key:read"),
+	"GET /api/token/auto-groups":  accessTokenScopeRule("api_key:read"),
+	"GET /api/token/:id":          accessTokenScopeRule("api_key:read"),
+	"POST /api/token/:id/key":     accessTokenScopeRule("api_key:reveal"),
+	"POST /api/token/":            accessTokenScopeRule("api_key:write"),
+	"PUT /api/token/":             accessTokenScopeRule("api_key:write"),
+	"DELETE /api/token/:id":       accessTokenScopeRule("api_key:write"),
+	"POST /api/token/batch":       accessTokenScopeRule("api_key:write"),
+	"POST /api/token/batch/keys":  accessTokenScopeRule("api_key:reveal"),
 
 	// router/api-router.go: /api/redemption
 	"GET /api/redemption/":           accessTokenScopeRule("redemption:read"),

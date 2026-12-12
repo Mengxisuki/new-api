@@ -1,7 +1,11 @@
 package controller
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	"image/png"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -270,6 +274,111 @@ func TestFinanceOverviewDatabaseMatrix(t *testing.T) {
 	}
 }
 
+// 新建和修改使用真实 HTTP multipart 处理。小图由标准库生成，避免伪造可解码的图片。
+func TestFinanceExpensePaymentImageLifecycle(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "") // 隔离库供同一用例先写后读。
+	require.NoError(t, db.AutoMigrate(&model.FinanceExpense{}, &model.FinanceExpenseConsumption{}))
+	// 这里覆盖请求体与持久化，角色和会话由下方权限用例单独覆盖。
+	engine := gin.New()
+	engine.POST("/expenses", CreateFinanceExpense)
+	engine.GET("/expenses", GetFinanceExpenses) // 常规列表只下发附件标识。
+	engine.GET("/expenses/:id/payment-image", DownloadFinanceExpensePaymentImage)
+	engine.PUT("/expenses/:id", UpdateFinanceExpense) // 替换与普通编辑共用路径。
+	engine.DELETE("/expenses/:id", DeleteFinanceExpense)
+
+	// nil 模拟历史 JSON 调用，非 nil 包括零字节文件都构造真实文件字段。
+	request := func(method, path, input string, file []byte) *httptest.ResponseRecorder {
+		t.Helper() // 请求组装失败时让错误指向具体的调用场景。
+		var body bytes.Buffer
+		contentType := "application/json" // 没有文件时使用原来的写入协议。
+		if file == nil {
+			body.WriteString(input)
+		} else {
+			// 文件名故意不带图像后缀，确保接口按实际内容识别图片。
+			writer := multipart.NewWriter(&body)
+			require.NoError(t, writer.WriteField("expense", input))            // 金额和时间戳保持 JSON 数值类型。
+			part, err := writer.CreateFormFile("payment_image", "receipt.bin") // 与前端约定的文件字段名一致。
+			require.NoError(t, err)
+			_, err = part.Write(file)
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())         // 写出结束边界后再交给 Gin。
+			contentType = writer.FormDataContentType() // 与刚生成的随机 multipart 边界匹配。
+		}
+		req := httptest.NewRequest(method, path, &body)
+		req.Header.Set("Content-Type", contentType)
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, req) // 经过真实的请求解析与响应序列化。
+		return response
+	}
+
+	// 同一种格式使用不同宽度，替换验收可直接比较原始字节。
+	var original, replacement bytes.Buffer
+	require.NoError(t, png.Encode(&original, image.NewRGBA(image.Rect(0, 0, 1, 1))))
+	require.NoError(t, png.Encode(&replacement, image.NewRGBA(image.Rect(0, 0, 2, 1))))
+	// 四类分别提供合法业务字段，避免其他校验先失败造成缺图误判。
+	for _, kind := range []string{"subscription", "recharge", "account_recharge", "other"} {
+		t.Run(kind, func(t *testing.T) {
+			input := FinanceExpenseInput{Kind: kind, Title: "测试支出", AmountCents: 100, OccurredAt: financeTestDay}
+			switch kind {
+			case "subscription":
+				input.CoverageStart, input.CoverageEnd = financeTestDay, financeTestDay+86400 // 单日订阅的结束边界取次日。
+			case "recharge":
+				input.RemainingBalanceCents = 80 // 初始余额小于实付，允许正常建单。
+			case "account_recharge":
+				input.RechargeAccount, input.Handler = "buyer@example.com", "客服" // 代充值允许零应收，但账号和办理人必填。
+			}
+			jsonInput, err := common.Marshal(input)
+			require.NoError(t, err)
+			// 直接调用 API 缺图也必须失败；伪造文件和损坏的图片不会创建支出。
+			missing := request(http.MethodPost, "/expenses", string(jsonInput), nil)                   // 覆盖旧版客户端无文件的请求。
+			assert.Contains(t, missing.Body.String(), `"message_key":"Please upload a payment image"`) // 匹配具体翻译键以区分普通参数错误。
+			// 截取 PNG 的头部和部分内容，验证通过格式识别后仍需完整解码。
+			for _, invalid := range [][]byte{[]byte("not an image"), original.Bytes()[:45], make([]byte, financeExpenseImageMaxBytes+1)} {
+				response := request(http.MethodPost, "/expenses", string(jsonInput), invalid)
+				assert.Contains(t, response.Body.String(), `"success":false`)
+			}
+			// 失败响应之外还要确认无残留记录，避免用户重试时重复入账。
+			var count int64
+			require.NoError(t, db.Model(&model.FinanceExpense{}).Where("kind = ?", kind).Count(&count).Error)
+			require.Zero(t, count)
+
+			// 新建返回附件标识，列表不携带附件数据；通过独立接口下载原始字节。
+			created := request(http.MethodPost, "/expenses", string(jsonInput), original.Bytes()) // 与前面的失败请求使用相同业务数据。
+			// 控制台以 success 表示业务结果，HTTP 200 本身不能证明入账。
+			var result struct {
+				Success bool                 `json:"success"`
+				Data    model.FinanceExpense `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(created.Body.Bytes(), &result))
+			require.True(t, result.Success, created.Body.String())
+			assert.True(t, result.Data.HasPaymentImage) // 新建结果直接可用，无需等待台账刷新。
+			assert.NotContains(t, created.Body.String(), `"payment_image":`)
+			// 台账只返回有图标识，即使用户能下载也不把二进制嵌入列表响应。
+			listPath := fmt.Sprintf("/expenses?start=%d&end=%d", financeTestDay, financeTestDay+86400) // 选择包含付款日的最小统计窗口。
+			list := request(http.MethodGet, listPath, "", nil)
+			assert.Contains(t, list.Body.String(), `"has_payment_image":true`)
+			assert.NotContains(t, list.Body.String(), `"payment_image":`)
+			expensePath := fmt.Sprintf("/expenses/%d", result.Data.ID)
+			downloadPath := expensePath + "/payment-image" // 只以支出编号定位，不信任上传文件名。
+			download := request(http.MethodGet, downloadPath, "", nil)
+			require.Equal(t, http.StatusOK, download.Code)
+			assert.Equal(t, original.Bytes(), download.Body.Bytes())                     // 凭证原件应保持逐字节一致。
+			assert.Equal(t, "image/png", download.Header().Get("Content-Type"))          // 类型应由文件内容确定。
+			assert.Equal(t, "private, no-store", download.Header().Get("Cache-Control")) // 避免不同登录账号共享缓存。
+
+			// 只改业务字段保留原图，替换后读到新图，删除后不能再下载。
+			assert.Contains(t, request(http.MethodPut, expensePath, string(jsonInput), nil).Body.String(), `"has_payment_image":true`)
+			assert.Equal(t, original.Bytes(), request(http.MethodGet, downloadPath, "", nil).Body.Bytes())
+			// 替换后仍用原有下载地址，检查持久化的图片已切换。
+			assert.Contains(t, request(http.MethodPut, expensePath, string(jsonInput), replacement.Bytes()).Body.String(), `"has_payment_image":true`)
+			assert.Equal(t, replacement.Bytes(), request(http.MethodGet, downloadPath, "", nil).Body.Bytes())
+			// 删除后复查同一链接，防止仅隐藏前端入口。
+			assert.Contains(t, request(http.MethodDelete, expensePath, "", nil).Body.String(), `"success":true`)
+			assert.Equal(t, http.StatusNotFound, request(http.MethodGet, downloadPath, "", nil).Code)
+		})
+	}
+}
+
 // 通过真实登录会话、角色门槛和权限中间件验证总览只对被授予的账号开放，
 // 并覆盖 Root 在用户编辑里给财务角色授予、保留和收回总览权限的完整流程。
 func TestFinanceOverviewPermissions(t *testing.T) {
@@ -294,6 +403,7 @@ func TestFinanceOverviewPermissions(t *testing.T) {
 	engine.DELETE("/api/finance/pool-subscriptions/:id", middleware.FinanceAuth(), RechargeSessionOnly, middleware.RootAuth(), DeleteFinancePoolSubscription)
 	// 支出台账的修改与删除只允许 Root，即使财务角色默认拥有登记写权限也不能改删。
 	require.NoError(t, model.DB.AutoMigrate(&model.FinanceExpense{}, &model.FinanceExpenseConsumption{}))
+	engine.GET("/api/finance/expenses/:id/payment-image", middleware.FinanceAuth(), RechargeSessionOnly, middleware.RequirePermission(authz.FinanceRead), DownloadFinanceExpensePaymentImage)
 	engine.PUT("/api/finance/expenses/:id", middleware.FinanceAuth(), RechargeSessionOnly, middleware.RootAuth(), UpdateFinanceExpense)
 	engine.DELETE("/api/finance/expenses/:id", middleware.FinanceAuth(), RechargeSessionOnly, middleware.RootAuth(), DeleteFinanceExpense)
 	path := fmt.Sprintf("/api/finance/overview?start=%d&end=%d", financeTestDay, financeTestDay+86400)
@@ -409,9 +519,15 @@ func TestFinanceOverviewPermissions(t *testing.T) {
 	assert.Contains(t, writePeriod(rootToken, "DELETE", "/api/finance/pool-subscriptions/1", "").Body.String(), `"success":true`)
 	assert.Contains(t, get(rootToken, subPath).Body.String(), `"items":[]`)
 	// 支出：非 Root 的改删一律拒绝且记录不变；Root 可以修改，再删除后记录消失。
-	expense, err := model.CreateFinanceExpense(model.FinanceExpense{Kind: model.FinanceExpenseOther, Title: "Domain", AmountCents: 800, OccurredAt: financeTestDay})
-	require.NoError(t, err)
+	// 模拟升级前已经入账的无图数据，直接插入旧行，绕开新建必填规则。
+	expense := model.FinanceExpense{Kind: model.FinanceExpenseOther, Title: "Domain", AmountCents: 800, OccurredAt: financeTestDay}
+	require.NoError(t, model.DB.Create(&expense).Error)
 	expensePath := fmt.Sprintf("/api/finance/expenses/%d", expense.ID)
+	// 有财务读取权限的网页登录可查附件；历史记录缺图返回 404，个人令牌仍被拒绝。
+	assert.Equal(t, http.StatusNotFound, get(rootToken, expensePath+"/payment-image").Code)
+	assert.Equal(t, http.StatusNotFound, get(financeToken, expensePath+"/payment-image").Code)
+	assert.Equal(t, http.StatusUnauthorized, get(raw, expensePath+"/payment-image").Code)
+	assert.NotEqual(t, http.StatusOK, get(commonToken, expensePath+"/payment-image").Code)
 	expenseBody := fmt.Sprintf(`{"kind":"other","title":"Edited domain","amount_cents":900,"occurred_at":%d}`, financeTestDay)
 	for _, token := range []string{financeToken, adminToken, commonToken, raw} {
 		assert.NotEqual(t, http.StatusOK, writePeriod(token, "PUT", expensePath, expenseBody).Code)

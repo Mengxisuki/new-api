@@ -220,6 +220,8 @@ func SetApiRouter(router *gin.Engine) {
 			financeRoute.GET("/adjustments", controller.RechargeSessionOnly, middleware.RequirePermission(authz.FinanceOverviewRead), controller.GetFinanceAdjustments)
 			// 第四期支出台账：读取复用财务读取能力，写入要求财务写权限且仅接受网页登录会话。
 			financeRoute.GET("/expenses", controller.RechargeSessionOnly, middleware.RequirePermission(authz.FinanceRead), controller.GetFinanceExpenses)
+			// 付款图片按附件读取，权限与支出台账一致。
+			financeRoute.GET("/expenses/:id/payment-image", controller.RechargeSessionOnly, middleware.RequirePermission(authz.FinanceRead), controller.DownloadFinanceExpensePaymentImage)
 			financeRoute.POST("/expenses", controller.RechargeSessionOnly, middleware.RequirePermission(authz.FinanceWrite), controller.CreateFinanceExpense)
 			financeRoute.POST("/expenses/:id/consume", controller.RechargeSessionOnly, middleware.RequirePermission(authz.FinanceWrite), controller.ConsumeFinanceExpenseBalance)
 			// 修改和删除支出只开放给 Root 网页会话，与号池周期的人工配置保持同一权限边界。

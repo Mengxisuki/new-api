@@ -22,7 +22,7 @@ For commercial licensing, please contact support@quantumnous.com
 // 1. 这是哪种支出？——订阅 / 充值采购 / 代充值 / 其他，四张带一句话说明的卡片。
 // 2. 基本信息——这笔钱花在什么上、付了多少钱、哪天付的；充值采购另问“现在还剩多少”。
 // 3. 只有订阅才出现服务期——从哪天开始、到哪天结束（含当天），并即时提示“共几天、每天约多少钱”。
-// 4. 备注（可不填）。
+// 4. 付款图片（新建必填）与备注（可不填）。
 //
 // 旧版问题与对应改动：
 // - 旧版三个日期框只有浏览器自带的“年/月/日”占位，看不出哪个是付款日、哪个是服务期；
@@ -36,7 +36,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query' // 保存走 mutation，成功后让台账查询失效重取。
 import { useMemo } from 'react' // 缓存 schema，只有语言切换时才重建。
-import { useForm, useWatch } from 'react-hook-form' // useWatch 只订阅界面需要的几个字段，减少整表重渲染。
+import { Controller, useForm, useWatch } from 'react-hook-form' // useWatch 只订阅界面需要的几个字段，减少整表重渲染。
 import { useTranslation } from 'react-i18next' // 组件内取 t，语言切换会触发重新渲染。
 import { toast } from 'sonner' // 成功提示与站点其他保存操作保持一致。
 
@@ -74,6 +74,7 @@ import {
   emptyExpenseForm,
   expenseToForm,
   isYuanAmount,
+  PAYMENT_IMAGE_TYPES,
   toExpensePayload,
   yuanToCents,
   type ExpenseFormValues,
@@ -119,7 +120,12 @@ export function ExpenseFormDialog(props: {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const client = useQueryClient() // 用于保存后刷新台账。
   // 校验文案依赖当前语言，随语言切换重新创建。
-  const schema = useMemo(() => createExpenseFormSchema(t), [t])
+  // 新建所有类型都校验图片；编辑可保留原图，也可给历史支出补传。
+  const requirePaymentImage = !editing // 是否必填只由新建或编辑决定。
+  const schema = useMemo(
+    () => createExpenseFormSchema(t, requirePaymentImage),
+    [t, requirePaymentImage] // 切换分类不重建校验规则。
+  )
   const form = useForm<ExpenseFormValues>({
     resolver: zodResolver(schema), // 提交时用 schema 校验并把错误挂到对应字段。
     // 编辑时回显原记录；新建时是只预选类型的空草稿。
@@ -134,11 +140,19 @@ export function ExpenseFormDialog(props: {
     name: ['kind', 'amount', 'coverageStart', 'coverageEnd'],
   })
   const save = useMutation({
-    mutationFn: (values: ExpenseFormValues) =>
-      // 先换算成接口载荷再提交；编辑与新建共用同一份载荷换算。
-      editing
-        ? updateFinanceExpense(editing.id, toExpensePayload(values))
-        : createFinanceExpense(toExpensePayload(values)),
+    mutationFn: (values: ExpenseFormValues) => {
+      // 金额和日期沿用现有换算，图片随同一次保存，而不是先生成独立附件。
+      const input = toExpensePayload(values)
+      // 编辑保留空值语义，实际图片由服务端按编号关联。
+      if (editing) {
+        return updateFinanceExpense(editing.id, input, values.paymentImage)
+      }
+      // 共用表单的文件类型允许空值，进入创建接口前收窄为 File。
+      if (!values.paymentImage) {
+        throw new Error(t('Please upload a payment image'))
+      }
+      return createFinanceExpense(input, values.paymentImage)
+    },
     onSuccess: async () => {
       // 先刷新台账再提示成功，避免提示出现时列表仍是旧数据。
       await client.invalidateQueries({ queryKey: ['finance-expenses'] })
@@ -197,13 +211,18 @@ export function ExpenseFormDialog(props: {
     </Field>
   )
 
+  // 取消、Esc 和点击遮罩都经过这里。保存中禁止关闭，失败重试仍保留已选图片。
+  // 重新打开时浏览器不能回填文件框，须同步丢弃表单缓存中的旧图，防止误传。
+  const handleOpenChange = (open: boolean) => {
+    if (save.isPending) return
+    if (!open) form.resetField('paymentImage')
+    props.onOpenChange(open)
+  }
+
   return (
     <Dialog
       open={props.open} // 开关由台账面板控制。
-      onOpenChange={(open) => {
-        // 保存结果未知时不允许关闭，避免用户以为没保存而重复登记。
-        if (!save.isPending) props.onOpenChange(open)
-      }}
+      onOpenChange={handleOpenChange}
       title={editing ? t('Edit expense') : t('Record an expense')} // 与触发按钮同名，读者知道自己点开了什么。
       description={t(
         'Answer the questions below. Dates follow Beijing time and amounts are in CNY.'
@@ -213,7 +232,7 @@ export function ExpenseFormDialog(props: {
           <Button
             variant='outline' // 取消是次要操作，视觉上弱于保存。
             disabled={save.isPending}
-            onClick={() => props.onOpenChange(false)} // 取消只关闭弹窗，不发任何请求。
+            onClick={() => handleOpenChange(false)} // 取消只关闭弹窗，不发任何请求。
           >
             {t('Cancel')}
           </Button>
@@ -384,6 +403,57 @@ export function ExpenseFormDialog(props: {
               )}
             </div>
           )}
+
+          {/* 放在类型专属字段之后，切换分类时同一个文件输入会保留选图。 */}
+          <Controller
+            control={form.control}
+            name='paymentImage' // 与普通文本框分开绑定，保留原生文件对象。
+            render={({ field, fieldState }) => (
+              <Field
+                data-invalid={fieldState.invalid} // 标签和输入框同步显示错误。
+                data-disabled={save.isPending} // 提交中锁定附件，避免显示与请求内容不一致。
+              >
+                <FieldLabel htmlFor='expense-payment-image'>
+                  {requirePaymentImage
+                    ? t('Payment image (required)')
+                    : t('Payment image')}
+                </FieldLabel>
+                <Input
+                  id='expense-payment-image'
+                  type='file' // 原生选择器显示本次选中的文件名。
+                  accept={PAYMENT_IMAGE_TYPES.join(',')} // 这里只过滤候选，服务端独立解码。
+                  disabled={save.isPending}
+                  aria-required={requirePaymentImage} // 交给表单提供本地化必填提示。
+                  aria-invalid={fieldState.invalid}
+                  // 读屏只关联当前渲染的说明或错误。
+                  aria-describedby={
+                    fieldState.invalid
+                      ? 'expense-payment-image-error'
+                      : 'expense-payment-image-hint'
+                  }
+                  name={field.name}
+                  ref={field.ref} // 校验失败时可将焦点移到文件框。
+                  onBlur={field.onBlur} // 纳入统一的字段触碰状态管理。
+                  // 文件框由浏览器管理，表单只接收单张文件，不回写 value。
+                  onChange={
+                    (event) =>
+                      field.onChange(event.currentTarget.files?.[0] ?? null) // 清空选择时还原空草稿值。
+                  }
+                />
+                {/* 格式错误和上传说明共用文案，错误时只显示一次。 */}
+                {fieldState.invalid ? (
+                  <FieldError
+                    id='expense-payment-image-error'
+                    errors={[fieldState.error]} // 仅展示本字段的错误，不覆盖日期等提示。
+                  />
+                ) : (
+                  <FieldDescription id='expense-payment-image-hint'>
+                    {t('Choose a valid PNG, JPEG or WebP image up to 5 MiB')}
+                  </FieldDescription>
+                )}
+              </Field>
+            )}
+          />
 
           {textField(
             'note',

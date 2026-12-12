@@ -35,6 +35,11 @@ type FinanceExpense struct {
 	ReceivableCents int64  `json:"receivable_cents" gorm:"type:bigint;not null;default:0"`
 	RechargeAccount string `json:"recharge_account" gorm:"type:varchar(254);default:''"` // 被充值的账号，例如客户邮箱。
 	Handler         string `json:"handler" gorm:"type:varchar(64);default:''"`           // 办理人，记业务员或渠道名称。
+	// 图片与支出一起写入和删除。旧记录允许空值，普通台账查询只取 MIME，不加载图片正文。
+	PaymentImage     []byte `json:"-" gorm:"size:5242880"`     // 由各数据库驱动选择对应的二进制列类型。
+	PaymentImageMIME string `json:"-" gorm:"type:varchar(32)"` // 类型来自文件内容，不接受前端直接指定。
+	// 只向前端标记有无附件，附件内容经独立的财务读取接口返回。
+	HasPaymentImage bool   `json:"has_payment_image" gorm:"-"`
 	Note            string `json:"note" gorm:"type:text"`
 	// BalanceLocked 不落库：充值采购一旦登记过余额消耗，类型、金额和剩余余额就不能再直接修改，
 	// 否则已写入的消耗流水（前后余额快照）会和主记录对不上。读取汇总时由服务端填充。
@@ -112,9 +117,12 @@ func CreateFinanceExpense(input FinanceExpense) (*FinanceExpense, error) {
 	if err := ValidateFinanceExpense(input); err != nil {
 		return nil, err
 	}
-	if input.Kind == FinanceExpenseSubscription {
-		input.RemainingBalanceCents = 0
+	// 必填约束仅在创建时执行。历史无图支出依旧能更正字段和登记余额。
+	// 图片正文与类型由上传入口配对提供，缺少任一项均无法供财务下载。
+	if len(input.PaymentImage) == 0 || input.PaymentImageMIME == "" {
+		return nil, common.NewMessage("Please upload a payment image")
 	}
+	input.HasPaymentImage = true // 新建响应无需为派生字段额外回查。
 	if err := DB.Create(&input).Error; err != nil {
 		return nil, err
 	}
@@ -128,7 +136,8 @@ func ConsumeFinanceExpenseBalance(id int, remaining, consumedAt int64) (*Finance
 	}
 	var expense FinanceExpense
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).First(&expense, id).Error; err != nil {
+		// 余额核算只依赖金额和支出类型，跳过可能数 MiB 的凭证内容。
+		if err := lockForUpdate(tx).Omit("PaymentImage").First(&expense, id).Error; err != nil {
 			return err
 		}
 		if expense.Kind != FinanceExpenseRecharge || remaining > expense.RemainingBalanceCents {
@@ -158,7 +167,7 @@ func ConsumeFinanceExpenseBalance(id int, remaining, consumedAt int64) (*Finance
 var errFinanceExpenseBalanceLocked = common.NewMessage("This top-up already has balance updates, so its type, amount and remaining balance cannot be changed")
 
 // UpdateFinanceExpense 由 Root 修正一笔支出的全部业务字段；校验规则与新建完全一致。
-// 已有余额消耗流水的充值采购只允许改名称、付款日和备注，避免主记录与流水快照矛盾。
+// 已有余额消耗流水的充值采购只允许改名称、付款日、图片和备注，避免主记录与流水快照矛盾。
 // 行锁保证与并发的余额更新串行，不会出现“刚登记消耗、随即被改成别的金额”的竞态。
 func UpdateFinanceExpense(id int, input FinanceExpense) (*FinanceExpense, error) {
 	if id <= 0 || len([]rune(input.Note)) > 5000 {
@@ -171,7 +180,7 @@ func UpdateFinanceExpense(id int, input FinanceExpense) (*FinanceExpense, error)
 	}
 	var expense FinanceExpense
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).First(&expense, id).Error; err != nil {
+		if err := lockForUpdate(tx).Omit("PaymentImage").First(&expense, id).Error; err != nil {
 			return err // 记录不存在时返回可见错误，提示页面已过期。
 		}
 		if expense.Kind == FinanceExpenseRecharge {
@@ -192,10 +201,14 @@ func UpdateFinanceExpense(id int, input FinanceExpense) (*FinanceExpense, error)
 			"recharge_account": input.RechargeAccount, "handler": input.Handler, "note": input.Note,
 			"updated_at": common.GetTimestamp(),
 		}
+		// Root 可以补传或替换图片。未选文件时保留现有附件，历史缺图记录仍可修改。
+		if len(input.PaymentImage) != 0 {
+			updates["payment_image"], updates["payment_image_mime"] = input.PaymentImage, input.PaymentImageMIME
+		}
 		if err := tx.Model(&FinanceExpense{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
-		return tx.First(&expense, id).Error // 回读最终落库值，返回给前端与审计。
+		return tx.Omit("PaymentImage").First(&expense, id).Error // 回读最终落库值，返回给前端与审计。
 	})
 	if err != nil {
 		return nil, err
@@ -211,7 +224,7 @@ func DeleteFinanceExpense(id int) (*FinanceExpense, error) {
 	}
 	var expense FinanceExpense
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).First(&expense, id).Error; err != nil {
+		if err := lockForUpdate(tx).Omit("PaymentImage").First(&expense, id).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("expense_id = ?", id).Delete(&FinanceExpenseConsumption{}).Error; err != nil {
@@ -225,13 +238,26 @@ func DeleteFinanceExpense(id int) (*FinanceExpense, error) {
 	return &expense, nil
 }
 
+// GetFinanceExpensePaymentImage 仅在授权用户主动下载时读取图片正文。
+func GetFinanceExpensePaymentImage(id int) ([]byte, string, error) {
+	var expense FinanceExpense
+	err := DB.Select("payment_image", "payment_image_mime").First(&expense, id).Error
+	return expense.PaymentImage, expense.PaymentImageMIME, err
+}
+
+// AfterFind 根据已选出的图片类型填充接口标识，也能识别历史无附件的数据。
+func (e *FinanceExpense) AfterFind(_ *gorm.DB) error {
+	e.HasPaymentImage = e.PaymentImageMIME != ""
+	return nil
+}
+
 // GetFinanceExpenseSummary 返回现金视图和成本视图；订阅成本按重叠天数线性摊销。
 func GetFinanceExpenseSummary(start, end int64) (*FinanceExpenseSummary, error) {
 	if start <= 0 || end <= start {
 		return nil, errors.New("Invalid parameters")
 	}
 	var items []FinanceExpense
-	if err := DB.Where("occurred_at < ? AND (kind <> ? OR coverage_end > ?)", end, FinanceExpenseSubscription, start).Order("occurred_at DESC, id DESC").Find(&items).Error; err != nil {
+	if err := DB.Omit("PaymentImage").Where("occurred_at < ? AND (kind <> ? OR coverage_end > ?)", end, FinanceExpenseSubscription, start).Order("occurred_at DESC, id DESC").Find(&items).Error; err != nil {
 		return nil, err
 	}
 	result := &FinanceExpenseSummary{Start: start, End: end, Items: items}

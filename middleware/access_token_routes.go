@@ -68,11 +68,12 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/finance/adjustments":                   accessTokenSessionRule,
 	// 支出台账仅接受网页登录，不能因持有 finance scope 而向 PAT 开放。
 	// 读写能力仍由路由上的 FinanceRead / FinanceWrite 独立验证。
-	"GET /api/finance/expenses":              accessTokenSessionRule,
-	"POST /api/finance/expenses":             accessTokenSessionRule,
-	"POST /api/finance/expenses/:id/consume": accessTokenSessionRule,
-	"PUT /api/finance/expenses/:id":          accessTokenSessionRule,
-	"DELETE /api/finance/expenses/:id":       accessTokenSessionRule,
+	"GET /api/finance/expenses":                   accessTokenSessionRule,
+	"GET /api/finance/expenses/:id/payment-image": accessTokenSessionRule, // 付款凭证与台账共用会话边界。
+	"POST /api/finance/expenses":                  accessTokenSessionRule,
+	"POST /api/finance/expenses/:id/consume":      accessTokenSessionRule,
+	"PUT /api/finance/expenses/:id":               accessTokenSessionRule,
+	"DELETE /api/finance/expenses/:id":            accessTokenSessionRule,
 	// 财务读取与写入另由真实路由分别校验能力。
 	"GET /api/finance/credit/accounts":            accessTokenSessionRule,
 	"GET /api/finance/credit/entries":             accessTokenSessionRule,

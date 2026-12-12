@@ -36,6 +36,7 @@ import {
   StaticRowActions,
   type StaticDataTableColumn,
 } from '@/components/data-table' // 行内编辑/删除沿用公共行操作组件。 // 列结构沿用公共静态表格的约定。
+import { Button } from '@/components/ui/button'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils' // 按盈亏切换文字颜色。 // 百分比按界面语言格式化。
 
@@ -71,6 +72,8 @@ export type ExpenseColumnContext = {
   onDraftChange: (id: number, value: string) => void // 按支出编号保存余额草稿。
   onUpdateBalance: (id: number, remainingCents: number) => void // 提交新的剩余余额（分）。
   updating: boolean
+  onDownloadPaymentImage: (id: number) => void // 下载经认证的图片，表格本身不请求附件。
+  downloadingPaymentImage: boolean
   canManage: boolean // 仅 Root 显示修改与删除操作列。
   onEdit: (item: FinanceExpense) => void
   onDelete: (item: FinanceExpense) => void // 有一笔余额正在保存时禁用所有更新按钮，避免并发提交。
@@ -261,6 +264,29 @@ export function expenseColumns(
     account_recharge: accountRecharge,
     other,
   }
+  // 四类共用付款图片列。历史支出没有图片时只显示空值。
+  const paymentImage: Column = {
+    id: 'payment-image', // 四个分栏沿用相同的列标识。
+    header: t('Payment image'),
+    cell: (item) =>
+      item.has_payment_image ? ( // 只依赖服务端标识，不逐行探测附件。
+        <Button
+          variant='link'
+          size='sm'
+          className='h-auto px-0'
+          aria-label={`${t('Download payment image')} ${item.title}`} // 区分同页多笔支出的下载入口。
+          disabled={ctx.downloadingPaymentImage} // 请求结束后允许用户重试。
+          onClick={() => ctx.onDownloadPaymentImage(item.id)} // 由面板统一处理下载失败。
+        >
+          {t('Download')}
+        </Button>
+      ) : (
+        '—'
+      ),
+  }
+  // 附件属于读取权限，放在 Root 专属操作列之前。
+  for (const columns of Object.values(columnsByKind)) columns.push(paymentImage)
+
   // Root 在每一类的最后一列获得“修改 / 删除”；其他角色看不到这一列，服务端也会拒绝。
   if (ctx.canManage) {
     const actions: Column = {

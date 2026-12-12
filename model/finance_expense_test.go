@@ -26,10 +26,13 @@ func TestFinanceExpenseSummaryAndBalanceConsumption(t *testing.T) {
 	t.Cleanup(func() { DB = previousDB; common.SetMainDatabaseType(previousType) })
 	require.NoError(t, db.AutoMigrate(&FinanceExpense{}, &FinanceExpenseConsumption{}))
 	const day = int64(1800000000)
+	// 业务字段完整的无图支出也应被拒绝，防止绕过 HTTP 入口创建。
+	_, err = CreateFinanceExpense(FinanceExpense{Kind: FinanceExpenseOther, Title: "域名", AmountCents: 100, OccurredAt: day})
+	require.ErrorContains(t, err, "Please upload a payment image")
 	// 订阅覆盖 30 天，单日成本为 100 分；充值采购初始余额为 100 元。
-	subscription, err := CreateFinanceExpense(FinanceExpense{Kind: FinanceExpenseSubscription, Title: "模型订阅", AmountCents: 3000, OccurredAt: day, CoverageStart: day, CoverageEnd: day + 30*86400})
+	subscription, err := CreateFinanceExpense(FinanceExpense{Kind: FinanceExpenseSubscription, Title: "模型订阅", AmountCents: 3000, OccurredAt: day, CoverageStart: day, CoverageEnd: day + 30*86400, PaymentImage: []byte("subscription"), PaymentImageMIME: "image/png"})
 	require.NoError(t, err)
-	recharge, err := CreateFinanceExpense(FinanceExpense{Kind: FinanceExpenseRecharge, Title: "采购余额", AmountCents: 10000, OccurredAt: day, RemainingBalanceCents: 10000})
+	recharge, err := CreateFinanceExpense(FinanceExpense{Kind: FinanceExpenseRecharge, Title: "采购余额", AmountCents: 10000, OccurredAt: day, RemainingBalanceCents: 10000, PaymentImage: []byte("recharge"), PaymentImageMIME: "image/png"})
 	require.NoError(t, err)
 	_, err = ConsumeFinanceExpenseBalance(recharge.ID, 7000, day+86400)
 	require.NoError(t, err)
@@ -103,6 +106,14 @@ func TestFinanceExpenseAccountRechargeAndRootEditsAcrossDialects(t *testing.T) {
 			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 			t.Logf("database version: %s", version)
 
+			// 全新库连续迁移两次，并确认附件字段可由真实数据库读写。
+			require.NoError(t, db.AutoMigrate(&FinanceExpense{}, &FinanceExpenseConsumption{}))
+			// 记录第二轮真实 DDL，避免仅检查迁移返回值而漏掉重复改表。
+			freshRecorder := &migrationSQLRecorder{}
+			require.NoError(t, db.Session(&gorm.Session{Logger: freshRecorder}).AutoMigrate(&FinanceExpense{}, &FinanceExpenseConsumption{}))
+			assert.Empty(t, freshRecorder.schemaMutations())
+			require.NoError(t, db.Migrator().DropTable(&FinanceExpense{}, &FinanceExpenseConsumption{}))
+
 			// 准备：用旧结构建表并写入一笔已有的其他支出，再按新模型连续迁移两次验证幂等。
 			const day = int64(1800000000)
 			// 旧结构写入正式模型的表名（含测试前缀），保证升级作用在同一张表上。
@@ -122,11 +133,16 @@ func TestFinanceExpenseAccountRechargeAndRootEditsAcrossDialects(t *testing.T) {
 			assert.Zero(t, upgraded.ReceivableCents) // 旧行由列默认值补零，不需要回填脚本。
 			assert.Empty(t, upgraded.RechargeAccount)
 			assert.Empty(t, upgraded.Handler)
+			assert.False(t, upgraded.HasPaymentImage) // 升级前的支出仍然能读，且不会凭空出现图片。
 
 			// 代充值：实付 120 元，应收 150 元；账号和办理人保存时去掉首尾空白。
+			// 模型层接收已验证的二进制；这里用超过 64 KiB 的数据验证 MySQL 列容量。
+			paymentImage := make([]byte, 128<<10)
+			paymentImage[0] = 0xff // 混入非 UTF-8 字节，验证驱动按二进制保存。
 			created, err := CreateFinanceExpense(FinanceExpense{
 				Kind: FinanceExpenseAccountRecharge, Title: "ChatGPT Plus 月付", AmountCents: 12000, OccurredAt: day,
 				ReceivableCents: 15000, RechargeAccount: "  buyer@example.com ", Handler: " 小王 ",
+				PaymentImage: paymentImage, PaymentImageMIME: "image/png",
 			})
 			require.NoError(t, err)
 			var stored FinanceExpense
@@ -140,6 +156,14 @@ func TestFinanceExpenseAccountRechargeAndRootEditsAcrossDialects(t *testing.T) {
 			require.NoError(t, err)
 			assert.EqualValues(t, 12800, summary.CashCents)
 			assert.EqualValues(t, 12800, summary.CostCents)
+			require.NotEmpty(t, summary.Items)
+			assert.True(t, summary.Items[0].HasPaymentImage)
+			assert.Empty(t, summary.Items[0].PaymentImage) // 常规列表不从数据库取大字段。
+			// 独立读取时必须能取回完整字节，排除静默截断。
+			data, mime, err := GetFinanceExpensePaymentImage(created.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "image/png", mime)
+			assert.Equal(t, paymentImage, data)
 
 			// 校验：代充值缺账号、缺办理人或应收为负时拒绝；其他类型不能携带代充值专属字段。
 			for name, invalid := range map[string]FinanceExpense{
@@ -148,6 +172,7 @@ func TestFinanceExpenseAccountRechargeAndRootEditsAcrossDialects(t *testing.T) {
 				"negative receivable": {Kind: FinanceExpenseAccountRecharge, Title: "套餐", AmountCents: 1, OccurredAt: day, RechargeAccount: "a@b.c", Handler: "小王", ReceivableCents: -1},
 				"other with account":  {Kind: FinanceExpenseOther, Title: "其他", AmountCents: 1, OccurredAt: day, RechargeAccount: "a@b.c"},
 			} {
+				invalid.PaymentImage, invalid.PaymentImageMIME = paymentImage, "image/png" // 隔离业务错误与缺图错误。
 				_, err := CreateFinanceExpense(invalid)
 				assert.Error(t, err, name)
 			}
@@ -159,6 +184,7 @@ func TestFinanceExpenseAccountRechargeAndRootEditsAcrossDialects(t *testing.T) {
 			assert.EqualValues(t, 13000, edited.AmountCents)
 			assert.Zero(t, edited.ReceivableCents)
 			assert.Empty(t, edited.RechargeAccount)
+			assert.True(t, edited.HasPaymentImage) // 修改不选新图时保留附件。
 			// 修改同样走新建校验：其他类型不能带代充值账号；不存在的编号返回错误。
 			_, err = UpdateFinanceExpense(created.ID, FinanceExpense{Kind: FinanceExpenseOther, Title: "x", AmountCents: 1, OccurredAt: day, RechargeAccount: "a@b.c"})
 			assert.Error(t, err)
@@ -166,7 +192,7 @@ func TestFinanceExpenseAccountRechargeAndRootEditsAcrossDialects(t *testing.T) {
 			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
 			// 已登记余额消耗的充值采购：可以改名称和备注，但不能改类型、金额或剩余余额。
-			recharge, err := CreateFinanceExpense(FinanceExpense{Kind: FinanceExpenseRecharge, Title: "采购", AmountCents: 10000, OccurredAt: day, RemainingBalanceCents: 10000})
+			recharge, err := CreateFinanceExpense(FinanceExpense{Kind: FinanceExpenseRecharge, Title: "采购", AmountCents: 10000, OccurredAt: day, RemainingBalanceCents: 10000, PaymentImage: []byte("recharge"), PaymentImageMIME: "image/png"})
 			require.NoError(t, err)
 			_, err = ConsumeFinanceExpenseBalance(recharge.ID, 6000, day+3600)
 			require.NoError(t, err)
@@ -180,6 +206,16 @@ func TestFinanceExpenseAccountRechargeAndRootEditsAcrossDialects(t *testing.T) {
 			assert.Equal(t, "采购改名", renamed.Title)
 			_, err = UpdateFinanceExpense(recharge.ID, FinanceExpense{Kind: FinanceExpenseRecharge, Title: "采购", AmountCents: 9000, OccurredAt: day, RemainingBalanceCents: 6000})
 			assert.ErrorIs(t, err, errFinanceExpenseBalanceLocked)
+
+			// 历史支出可补图，随后删除记录会一起删除图片内容。
+			// 补传在已有主键上执行，避免新建一笔重复支出。
+			filled, err := UpdateFinanceExpense(legacy.ID, FinanceExpense{Kind: FinanceExpenseOther, Title: "域名", AmountCents: 800, OccurredAt: day, PaymentImage: paymentImage, PaymentImageMIME: "image/png"})
+			require.NoError(t, err)
+			assert.True(t, filled.HasPaymentImage)
+			_, err = DeleteFinanceExpense(legacy.ID)
+			require.NoError(t, err)
+			_, _, err = GetFinanceExpensePaymentImage(legacy.ID)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 
 			// Root 删除：主记录与它的消耗流水一起删除，不留孤儿流水；重复删除返回未找到。
 			deleted, err := DeleteFinanceExpense(recharge.ID)

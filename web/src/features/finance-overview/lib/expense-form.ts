@@ -32,6 +32,10 @@ import { formatShanghaiDay } from './range' // 编辑回显时把 Unix 秒还原
 // 在提交边界统一换成接口要求的整数分和上海零点 Unix 秒，组件里不再散落换算逻辑。
 // 约定：所有日期字段在表单内都是字符串，空串表示“还没填”，NaN 不会进入载荷。
 
+// 文件选择器筛选与表单校验共享格式；服务端仍按实际图片内容检查。
+export const PAYMENT_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
+const PAYMENT_IMAGE_MAX_BYTES = 5 * 1024 * 1024 // 按字节与后端的 5 MiB 上限对齐。
+
 const DAY = 86400 // 上海没有夏令时，一天固定 86400 秒。
 
 // 金额输入允许最多两位小数；超出精度会在分换算时产生舍入，直接拒绝更不易误记。
@@ -53,7 +57,11 @@ export function yuanToCents(value: string): number {
 // 字段规则与后端 ValidateFinanceExpense 一致：名称必填且不超过 160 字，金额大于零，
 // 订阅必须有结束日不早于开始日的服务期，充值采购的剩余余额不能超过付款金额。
 // 服务端仍会再次校验，这里只负责尽早把错误挂到具体字段上。
-export function createExpenseFormSchema(t: TFunction) {
+export function createExpenseFormSchema(
+  t: TFunction,
+  requirePaymentImage: boolean
+) {
+  const invalidImage = t('Choose a valid PNG, JPEG or WebP image up to 5 MiB')
   const pickDate = t('Please pick a date') // 多个日期字段共用同一句提示。
   const badAmount = t('Enter an amount with up to two decimal places') // 金额格式错误的统一提示。
   return z
@@ -84,6 +92,18 @@ export function createExpenseFormSchema(t: TFunction) {
       receivable: z.string().trim(),
       rechargeAccount: z.string().trim().max(254, t('Maximum 254 characters')),
       handler: z.string().trim().max(64, t('Maximum 64 characters')),
+      // 图片单独作为 multipart 文件提交，空值表示未选择。
+      paymentImage: z
+        .file()
+        .min(1, invalidImage) // 空文件没有可用的付款信息。
+        .max(PAYMENT_IMAGE_MAX_BYTES, invalidImage)
+        .mime(PAYMENT_IMAGE_TYPES, invalidImage)
+        // 编辑允许沿用原图；缺图提示在文件字段上独立于类型校验显示。
+        .nullable()
+        .refine(
+          (file) => !requirePaymentImage || file !== null,
+          t('Please upload a payment image')
+        ),
       // 备注在后端是不限长的文本列，前端不额外设上限。
       note: z.string().trim(),
     })
@@ -173,6 +193,7 @@ export function emptyExpenseForm(
     receivable: '',
     rechargeAccount: '',
     handler: '',
+    paymentImage: null, // 浏览器不允许预填文件输入框。
     note: '',
   }
 }
@@ -205,6 +226,7 @@ export function expenseToForm(expense: FinanceExpense): ExpenseFormValues {
     receivable: isAccountRecharge ? centsToYuan(expense.receivable_cents) : '',
     rechargeAccount: expense.recharge_account,
     handler: expense.handler,
+    paymentImage: null, // 已保存图片由台账的下载入口读取。
     note: expense.note,
   }
 }

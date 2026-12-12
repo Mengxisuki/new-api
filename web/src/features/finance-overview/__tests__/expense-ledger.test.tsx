@@ -48,6 +48,7 @@ const base = {
   receivable_cents: 0, // 非代充值没有应收、账号和办理人。
   recharge_account: '',
   handler: '',
+  has_payment_image: false, // 历史记录可无附件。
   balance_locked: false, // 默认没有余额消耗流水，编辑不受限。
 }
 // 虚构台账：一笔 30 天订阅、一笔用掉六成的充值采购、一笔代充值、一笔一次性支出。
@@ -61,6 +62,7 @@ const items = [
     occurred_at: DAY, // 付款日上海零点。
     coverage_start: DAY, // 服务开始日上海零点。
     coverage_end: MONTH_END, // 服务到 11 月 30 日（含）。
+    has_payment_image: true,
     note: 'INV-1', // 备注显示在名称下方。
   },
   {
@@ -114,6 +116,7 @@ beforeEach(() => {
 afterEach(() => {
   client.clear()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   useAuthStore.getState().auth.reset('complete') // 清掉 Root 登录态。
 })
 
@@ -160,6 +163,134 @@ function fillCoverage(dialog: HTMLElement, start: string, end: string) {
     target: { value: end }, // 结束日。
   })
 }
+
+// 文件内容由后端集成测试验证；这里保护选图和真实 multipart 接线。
+async function selectPaymentImage(dialog: HTMLElement): Promise<File> {
+  const file = new File(['image fixture'], 'payment.png', { type: 'image/png' }) // 测试文件提供浏览器识别的格式。
+  // 从可访问标签选图，覆盖浏览器原生 change 事件到表单状态的转换。
+  await userEvent.upload(
+    within(dialog).getByLabelText('Payment image (required)'),
+    file
+  )
+  return file // 将原对象留给请求断言，防止只提交文件名。
+}
+
+// 遍历四个实际选项，覆盖订阅和代充值的专属校验分支。
+test.each(['Subscription', 'Supplier top-up', 'Account top-up', 'Other'])(
+  '登记 %s 缺少付款图片时将错误定位到文件框并阻止保存',
+  async (kind) => {
+    const post = vi.spyOn(api, 'post') // 缺图时请求应停在客户端。
+    mount()
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Record an expense' })
+    )
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(
+      within(dialog).getByRole('radio', { name: new RegExp(`^${kind}`) }) // 卡片名称还包含类型说明。
+    )
+    // 先确认每种分类都显示同一必填控件，提交时有可见的字段错误。
+    const fileInput = within(dialog).getByLabelText('Payment image (required)')
+    expect(fileInput).toHaveAttribute('aria-required', 'true') // 必填信息也提供给读屏。
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Save expense' })
+    )
+    expect(
+      await within(dialog).findByText('Please upload a payment image') // 等待异步表单校验结束。
+    ).toBeVisible()
+    expect(fileInput).toHaveAttribute('aria-invalid', 'true') // 避免只在弹窗底部显示笼统提示。
+    expect(post).not.toHaveBeenCalled()
+  }
+)
+
+// 同一分栏反复打开时，台账组件会复用登记表单实例。
+test('取消后重新打开登记弹窗，不能提交上次选中的付款图片', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: items[0] } })
+  mount()
+  const dialog = await openFormWithBasics('Cloud server', '300') // 填齐其他必填项，让图片成为唯一提交条件。
+  fillCoverage(dialog, '2026-11-01', '2026-11-30')
+  await selectPaymentImage(dialog) // 先模拟用户选择了一张真实的本地文件。
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' })) // 关闭时没有保存动作。
+  // 浏览器重新挂载文件框时无法恢复选择。表单的内部值也应同步清空。
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Record an expense' })
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Save expense' }))
+  expect(await screen.findByText('Please upload a payment image')).toBeVisible() // 重开后必须重新明确选图。
+  expect(post).not.toHaveBeenCalled()
+})
+
+// 本地校验失败和服务端拒绝分别发生在传输前后，验证两种恢复路径。
+test('超限图片阻止提交，换图后保存失败可用同一份附件重试', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: { success: false, message: 'Failed to save expense' }, // 即使 HTTP 成功，业务拒绝也应保留草稿。
+    })
+    .mockResolvedValueOnce({ data: { success: true, data: items[0] } })
+  mount()
+  const dialog = await openFormWithBasics('Cloud server', '300')
+  fillCoverage(dialog, '2026-11-01', '2026-11-30')
+  const fileInput = within(dialog).getByLabelText('Payment image (required)')
+  const save = within(dialog).getByRole('button', { name: 'Save expense' }) // 连续重试应使用同一个弹窗的提交入口。
+  // 合法格式仍受文件大小约束。
+  await userEvent.upload(
+    fileInput,
+    new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'large.png', {
+      // 只超出一个字节，覆盖上限的边界。
+      type: 'image/png',
+    })
+  )
+  await userEvent.click(save)
+  expect(fileInput).toHaveAttribute('aria-invalid', 'true') // 大文件应在表单内提示。
+  expect(post).not.toHaveBeenCalled()
+  const file = await selectPaymentImage(dialog) // 更换为允许的文件会清除原错误。
+  await userEvent.click(save)
+  // 第一次提交被服务端拒绝后，用户可直接再次点击保存。
+  expect(
+    await screen.findByText('Save failed. Your changes are kept; please retry.')
+  ).toBeVisible()
+  await userEvent.click(save)
+  await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2)) // 本地拒绝不计入这两次网络请求。
+  expect((post.mock.calls[1][1] as FormData).get('payment_image')).toBe(file) // 重试无需再次选图。
+})
+
+test('只读台账按需下载已上传的图片，历史无图支出没有下载按钮', async () => {
+  mount(false) // 下载权限独立于登记权限。
+  const button = await screen.findByRole('button', {
+    name: 'Download payment image Cloud server', // 通过名称锁定目标支出。
+  })
+  // 只有点击才会请求原图，浏览器下载由测试替身接收。
+  const blob = new Blob(['png'], { type: 'image/png' })
+  vi.mocked(api.get).mockResolvedValueOnce({ data: blob }) // 台账已加载，下一次读取应为图片请求。
+  const create = vi.fn(() => 'blob:payment')
+  const revoke = vi.fn()
+  vi.stubGlobal(
+    'URL',
+    // 保留 jsdom 的 URL 构造能力，仅替代平台下载相关方法。
+    class extends URL {
+      static createObjectURL = create // 记录交给浏览器的文件。
+      static revokeObjectURL = revoke // 确认临时地址已释放。
+    }
+  )
+  // 阻止 jsdom 发起页面跳转，保留真实的 Blob 校验和文件名处理。
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(() => {})
+  await userEvent.click(button)
+  await vi.waitFor(() => expect(click).toHaveBeenCalledOnce()) // 等待下载动作结束再核对资源清理。
+  expect(api.get).toHaveBeenLastCalledWith(
+    '/api/finance/expenses/1/payment-image',
+    expect.objectContaining({ responseType: 'blob' }) // 图片必须按二进制获取。
+  )
+  expect(create).toHaveBeenCalledWith(blob) // 下载内容应与接口返回完全一致。
+  expect(revoke).toHaveBeenCalledWith('blob:payment')
+  await userEvent.click(screen.getByRole('tab', { name: /Supplier top-up/ })) // 切到只有历史无图记录的分栏。
+  expect(
+    screen.queryByRole('button', { name: /Download payment image/ })
+  ).not.toBeInTheDocument()
+})
 
 test('订阅栏只列订阅并给出服务期、每日花费；切到充值栏显示剩余与已用而不显示服务期', async () => {
   mount()
@@ -235,6 +366,7 @@ test('登记订阅提交时金额换成整数分、结束日按次日零点保�
   mount()
   // 带小数的金额用来确认换算走字符串拆分，300.5 元必须正好是 30050 分。
   const dialog = await openFormWithBasics('Cloud server', '300.5')
+  const paymentImage = await selectPaymentImage(dialog)
   fillCoverage(dialog, '2026-11-01', '2026-11-30') // 整个 11 月。
   // 填完服务期即时提示天数和每日花费，帮助用户发现填错月份。
   expect(
@@ -244,7 +376,10 @@ test('登记订阅提交时金额换成整数分、结束日按次日零点保�
 
   // 结束日 11 月 30 日保存为 12 月 1 日零点（左闭右开），其余不适用字段为 0。
   await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1)) // 只提交一次。
-  expect(post).toHaveBeenCalledWith('/api/finance/expenses', {
+  expect(post.mock.calls[0][0]).toBe('/api/finance/expenses')
+  const body = post.mock.calls[0][1] as FormData // 检查实际发送的请求体。
+  expect(body.get('payment_image')).toBe(paymentImage) // 文件应与这一笔业务数据同批发送。
+  expect(JSON.parse(String(body.get('expense')))).toEqual({
     kind: 'subscription',
     title: 'Cloud server',
     amount_cents: 30050, // 300.5 元 → 30050 分，没有浮点误差。
@@ -339,11 +474,15 @@ test('登记代充值时询问套餐名、实付、应收、被充值账号与�
     'buyer@example.com'
   )
   await userEvent.type(within(dialog).getByLabelText('Handled by'), 'Alice')
+  const paymentImage = await selectPaymentImage(dialog)
   await userEvent.click(screen.getByRole('button', { name: 'Save expense' }))
 
   // 结果：实付与应收都换成整数分，服务期和余额为 0。
   await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))
-  expect(post).toHaveBeenCalledWith('/api/finance/expenses', {
+  expect(post.mock.calls[0][0]).toBe('/api/finance/expenses')
+  const body = post.mock.calls[0][1] as FormData // 检查实际发送的请求体。
+  expect(body.get('payment_image')).toBe(paymentImage) // 文件应与这一笔业务数据同批发送。
+  expect(JSON.parse(String(body.get('expense')))).toEqual({
     kind: 'account_recharge', // 代充值类型。
     title: 'ChatGPT Plus monthly',
     amount_cents: 12000, // 实付 120 元 → 12000 分。

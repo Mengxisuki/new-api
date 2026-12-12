@@ -52,6 +52,7 @@ import { useAuthStore } from '@/stores/auth-store' // 读取当前登录者角�
 import {
   consumeFinanceExpenseBalance,
   deleteFinanceExpense,
+  downloadFinanceExpensePaymentImage,
   getFinanceExpenses,
   type FinanceExpense,
 } from '../api' // 接口函数在边界完成 zod 解析。
@@ -124,6 +125,12 @@ export function ExpenseLedgerPanel(props: {
       handleServerError(error, t('Delete failed. Please retry.')),
   })
 
+  // 下载由用户主动触发，认证、失败提示和忙碌状态跟随现有请求模式。
+  const downloadPaymentImage = useMutation({
+    mutationFn: downloadFinanceExpensePaymentImage, // 通过支出编号读取，下载不刷新金额汇总。
+    onError: (error) =>
+      handleServerError(error, t('Failed to download payment image')),
+  })
   const items = query.data?.items ?? [] // 加载中按空列表处理，分栏条数显示 0。
   // 列定义集中在 expense-ledger-columns，这里只提供运行时上下文。
   const columnsByKind = expenseColumns({
@@ -135,6 +142,8 @@ export function ExpenseLedgerPanel(props: {
     onDraftChange: (id, value) =>
       setBalanceDrafts((current) => ({ ...current, [id]: value })),
     onUpdateBalance: (id, remaining) => consume.mutate({ id, remaining }),
+    onDownloadPaymentImage: downloadPaymentImage.mutate,
+    downloadingPaymentImage: downloadPaymentImage.isPending, // 避免连续点击造成重复下载。
     updating: consume.isPending, // 保存中禁用所有行的更新按钮。
     canManage,
     onEdit: setEditing,

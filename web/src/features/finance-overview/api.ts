@@ -139,6 +139,8 @@ const expenseSchema = z.object({
   handler: z.string(),
   // 充值采购已登记过余额消耗时为 true：修改时类型、金额和剩余余额被锁定。
   balance_locked: z.boolean(),
+  // 台账只返回附件标识，下载时才请求图片正文。
+  has_payment_image: z.boolean(),
   note: z.string(),
   created_at: z.number().int(),
   updated_at: z.number().int(),
@@ -177,18 +179,73 @@ export type FinanceExpenseInput = {
   note: string
 }
 
-export async function createFinanceExpense(input: FinanceExpenseInput) {
-  const response = await api.post('/api/finance/expenses', input)
+// 图片和业务字段一同发送，后端验证通过后才会保存支出。
+function expenseMultipart(input: FinanceExpenseInput, image: File): FormData {
+  // JSON 保留整数分和时间戳的类型，浏览器负责生成包含边界的请求头。
+  const data = new FormData()
+  data.append('expense', JSON.stringify(input)) // 业务字段作为单个文本部分，避免逐项转换数值。
+  data.append('payment_image', image) // 直接传文件，保留付款截图的原始字节。
+  return data
+}
+
+// 新建要求调用方提供已通过表单校验的文件，所有类型共用同一接口。
+export async function createFinanceExpense(
+  input: FinanceExpenseInput,
+  image: File
+) {
+  const response = await api.post(
+    '/api/finance/expenses',
+    expenseMultipart(input, image)
+  )
+  return expenseSchema.parse(requireServerSuccess(response.data).data) // 业务失败时抛错，弹窗保留本次选图。
+}
+
+// 修改与删除仅 Root 网页会话可用。没有选择新文件时，沿用已有的 JSON 修改合同。
+export async function updateFinanceExpense(
+  id: number,
+  input: FinanceExpenseInput,
+  image: File | null // 空值表示保留原附件，不能据此清空已上传的凭证。
+) {
+  // 使用当前编辑记录的编号，表单内容不能指定其他支出。
+  const response = await api.put(
+    `/api/finance/expenses/${id}`,
+    image ? expenseMultipart(input, image) : input // 替换和补传都与本次修改一起提交。
+  )
   return expenseSchema.parse(requireServerSuccess(response.data).data)
 }
 
-// 修改与删除仅 Root 网页会话可用，服务端逐请求校验，前端隐藏按钮只是体验。
-export async function updateFinanceExpense(
-  id: number,
-  input: FinanceExpenseInput
-) {
-  const response = await api.put(`/api/finance/expenses/${id}`, input)
-  return expenseSchema.parse(requireServerSuccess(response.data).data)
+// 付款图片走认证客户端，避免在普通链接中暴露财务资料。
+export async function downloadFinanceExpensePaymentImage(
+  id: number
+): Promise<void> {
+  const response = await api.get<Blob>(
+    `/api/finance/expenses/${id}/payment-image`,
+    {
+      responseType: 'blob', // 避免 Axios 将图片按文本解码。
+      disableDuplicate: true, // 同一笔支出的图片可能刚被替换，应读取当前版本。
+    }
+  )
+  const blob = response.data
+  // 仅根据后端验证过的图片类型命名，忽略上传者的本地文件名。
+  const extension = new Map([
+    ['image/png', 'png'],
+    ['image/jpeg', 'jpg'],
+    ['image/webp', 'webp'],
+  ]).get(blob.type)
+  // 接口错误可能是 JSON，即使 HTTP 请求成功也不能当作图片保存。
+  if (!blob.size || !extension) {
+    throw new Error('Failed to download payment image')
+  }
+  // 临时地址限制在下载过程内，不把付款资料存入持久缓存。
+  const url = URL.createObjectURL(blob)
+  try {
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `expense-${id}.${extension}` // 编号可以与台账对应，文件名不包含账号。
+    link.click()
+  } finally {
+    URL.revokeObjectURL(url) // 下载触发后立即释放临时地址。
+  }
 }
 
 // 删除会连同该支出的余额消耗流水一起移除，且不可恢复，调用前须经二次确认。

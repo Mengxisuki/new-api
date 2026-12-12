@@ -22,12 +22,14 @@ import {
   createRootRouteWithContext,
   Outlet,
   redirect,
+  useLocation,
   useNavigate,
 } from '@tanstack/react-router'
 import { TanStackRouterDevtools } from '@tanstack/react-router-devtools'
 import { useEffect } from 'react'
 
 import { NavigationProgress } from '@/components/navigation-progress'
+import { NotificationConfirmationDialog } from '@/components/notification-confirmation-dialog'
 import { Toaster } from '@/components/ui/sonner'
 import { ThemeCustomizationProvider } from '@/context/theme-customization-provider'
 import { saveAffiliateCode } from '@/features/auth/lib/storage'
@@ -47,6 +49,12 @@ import { useAuthStore } from '@/stores/auth-store'
 function RootComponent() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  // 安装向导没有可阅读的站点公告，正式页面由根路由统一挂载一个弹窗。
+  // 路径选择器只订阅是否安装，普通页面跳转不重置确认队列。
+  const isSetup = useLocation({
+    select: (location) =>
+      location.pathname === '/setup' || location.pathname === '/setup/',
+  })
 
   // Load system configuration (logo, system name, etc.) from backend
   useSystemConfig({ autoLoad: true })
@@ -96,6 +104,7 @@ function RootComponent() {
     <ThemeCustomizationProvider>
       <NavigationProgress />
       <Outlet />
+      {!isSetup && <NotificationConfirmationDialog />}
       <Toaster closeButton duration={5000} position='top-center' richColors />
       {import.meta.env.MODE === 'development' && (
         <>

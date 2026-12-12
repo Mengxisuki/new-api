@@ -75,6 +75,12 @@ export async function getStatus() {
   return requireServerSuccess(res.data)?.data as Record<string, unknown>
 }
 
+// 用户公告读取与管理端保存失效复用同一缓存键。
+export const NOTICE_QUERY_KEY = ['notice'] as const
+export const TIMELINE_ANNOUNCEMENTS_QUERY_KEY = [
+  'timeline-announcements',
+] as const
+
 export async function getNotice(): Promise<{
   success: boolean
   message?: string

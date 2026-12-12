@@ -1,8 +1,11 @@
 package console_setting
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -206,6 +209,13 @@ func validateAnnouncements(announcementsStr string) error {
 				return common.NewMessage("Announcement #{{index}} note cannot exceed 100 characters", map[string]any{"index": i + 1})
 			}
 		}
+		// 旧公告省略分组字段时仍然有效，两个列表共用读取入口的类型校验。
+		if _, ok := announcementGroups(ann, "visible_groups"); !ok {
+			return common.NewMessage("Announcement group filters are invalid")
+		}
+		if _, ok := announcementGroups(ann, "hidden_groups"); !ok {
+			return common.NewMessage("Announcement group filters are invalid")
+		}
 	}
 	return nil
 }
@@ -254,6 +264,73 @@ func GetAnnouncements() []map[string]any {
 		return getPublishTime(list[i]).After(getPublishTime(list[j]))
 	})
 	return list
+}
+
+// GetAnnouncementsForGroup 返回当前分组有权查看的时间线，包括公开公告。
+// 空分组用于匿名请求及全局状态。设置过任一分组规则的正文只向已识别分组投放。
+func GetAnnouncementsForGroup(userGroup string) []map[string]any {
+	announcements := GetAnnouncements()
+	visible := make([]map[string]any, 0, len(announcements))
+	for _, announcement := range announcements {
+		content, ok := announcement["content"].(string)
+		if !ok || strings.TrimSpace(content) == "" || !announcementVisibleToGroup(announcement, userGroup) {
+			continue
+		}
+		// 对身份和展示字段生成版本。正文编辑后需要重新确认，浏览器只保存指纹。
+		// 旧公告可能没有 ID，仍可按正文、备注和日期识别。
+		version, err := common.Marshal([]any{
+			announcement["id"], announcement["publishDate"], announcement["type"], content, announcement["extra"],
+		})
+		if err != nil {
+			common.SysError("Failed to encode announcement version: " + err.Error())
+			continue
+		}
+		digest := sha256.Sum256(version)
+		announcement["version"] = hex.EncodeToString(digest[:])
+		// GetAnnouncements 每次解析出独立对象。公开响应无需携带后台投放配置。
+		delete(announcement, "visible_groups")
+		delete(announcement, "hidden_groups")
+		visible = append(visible, announcement)
+	}
+	return visible
+}
+
+func announcementVisibleToGroup(announcement map[string]any, userGroup string) bool {
+	allowed, allowedOK := announcementGroups(announcement, "visible_groups")
+	denied, deniedOK := announcementGroups(announcement, "hidden_groups")
+	// 异常的历史规则拒绝投放，避免把损坏的限制当成公开设置。
+	if !allowedOK || !deniedOK {
+		return false
+	}
+	if userGroup == "" {
+		return len(allowed) == 0 && len(denied) == 0
+	}
+	// 同组同时被允许及排除时，排除优先。
+	return !slices.Contains(denied, userGroup) && (len(allowed) == 0 || slices.Contains(allowed, userGroup))
+}
+
+// announcementGroups 校验设置 JSON 中的单个分组列表，名称与用户分组字段精确匹配。
+// 分组移除后保留原规则，管理员可重新编辑，避免删除分组时意外扩大投放范围。
+func announcementGroups(announcement map[string]any, field string) ([]string, bool) {
+	value, exists := announcement[field]
+	if !exists {
+		return nil, true
+	}
+	values, ok := value.([]any)
+	if !ok {
+		return nil, false
+	}
+	groups := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		group, ok := value.(string)
+		if !ok || strings.TrimSpace(group) == "" || seen[group] {
+			return nil, false
+		}
+		seen[group] = true
+		groups = append(groups, group)
+	}
+	return groups, true
 }
 
 func GetFAQ() []map[string]any {

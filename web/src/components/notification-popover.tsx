@@ -40,17 +40,10 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import type { AnnouncementItem } from '@/features/dashboard/types'
 import { getAnnouncementColorClass } from '@/lib/colors'
 import { formatDateTimeObject } from '@/lib/time'
 import { cn } from '@/lib/utils'
-
-interface AnnouncementItem {
-  id?: number | string
-  type?: string
-  content?: string
-  extra?: string
-  publishDate?: string | Date
-}
 
 interface NotificationPopoverProps {
   open: boolean
@@ -135,19 +128,6 @@ function AnnouncementDot({ type }: { type?: string }) {
       )}
     />
   )
-}
-
-function getAnnouncementRenderKey(announcement: AnnouncementItem): string {
-  if (announcement.id !== undefined && announcement.id !== null) {
-    return `id:${announcement.id}`
-  }
-
-  return JSON.stringify({
-    content: announcement.content ?? '',
-    extra: announcement.extra ?? '',
-    publishDate: announcement.publishDate ?? '',
-    type: announcement.type ?? '',
-  })
 }
 
 /**
@@ -242,7 +222,8 @@ function AnnouncementsContent({
     <ScrollArea className='h-[min(52vh,28rem)] pr-3'>
       <div className='flex flex-col'>
         {announcements.map((item, idx) => {
-          const announcementKey = getAnnouncementRenderKey(item)
+          // 与确认弹窗共用版本键，旧条目没有 ID 时仍能渲染。
+          const announcementKey = item.version
           const publishDate = item.publishDate
             ? new Date(item.publishDate)
             : null
@@ -260,10 +241,10 @@ function AnnouncementsContent({
                   <AnnouncementDot type={item.type} />
                   <div className='flex min-w-0 flex-1 flex-col gap-2'>
                     <div className='text-sm'>
-                      <RichContent breaks content={item.content || ''} />
+                      <RichContent breaks content={item.content} />
                     </div>
 
-                    {item.extra ? (
+                    {typeof item.extra === 'string' && item.extra ? (
                       <div className='text-muted-foreground text-xs'>
                         <RichContent breaks content={item.extra} />
                       </div>

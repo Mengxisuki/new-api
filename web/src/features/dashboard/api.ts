@@ -17,12 +17,31 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
-import type { FlowQuotaDataItem, QuotaDataItem } from './types'
+import type { AnnouncementItem, FlowQuotaDataItem, QuotaDataItem } from './types'
 
 // ============================================================================
 // Dashboard APIs
 // ============================================================================
+
+// 接口只返回当前会话可见的正文，关闭时间线时返回空列表。
+export async function getTimelineAnnouncements(
+  signal: AbortSignal
+): Promise<AnnouncementItem[]> {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    announcements_enabled?: boolean
+    data: AnnouncementItem[]
+  }>('/api/announcements', { signal, disableDuplicate: true })
+  requireServerSuccess(res.data)
+  // 空正文由服务端剔除，每条返回结果都应携带稳定的确认版本。
+  if (!Array.isArray(res.data.data)) {
+    throw new Error('Invalid announcement response')
+  }
+  return res.data.announcements_enabled ? res.data.data : []
+}
 
 // ----------------------------------------------------------------------------
 // Quota & Usage Data

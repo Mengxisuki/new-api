@@ -3557,6 +3557,7 @@
     "I have read and agree to the": "我已閱讀並同意",
     "I have read and understood the above compliance reminder": "我已閱讀並理解上述合規提醒",
     "I have read and understood the above compliance reminder, acknowledge the related legal risks, and confirm that I bear legal responsibility arising from deployment, operation, and charging behavior.": "我已閱讀並理解上述合規提醒，確認相關法律風險，並確認承擔因部署、運營和收費行為產生的法律責任。",
+    "I have read this": "我已閱讀",
     "I understand that disabling 2FA removes its authenticator and backup codes.": "我了解，停用 2FA 會移除驗證器驗證方式及其備用碼。",
     "I understand that disabling 2FA will remove all protection and backup codes": "我理解停用 2FA 將移除所有保護和備份代碼",
     "Icon": "圖標",
@@ -8469,6 +8470,13 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Visible to groups": "可見分組",
+    "Leave empty to show this announcement to every group.": "留空表示所有分組可見。",
+    "Hidden from groups": "不可見分組",
+    "Selected groups will not see this announcement.": "選取的分組不會看到此公告。",
+    "No user groups are configured.": "尚未設定使用者分組。",
+    "Failed to load groups. Existing rules are preserved.": "分組載入失敗，已保留現有規則。",
+    "Announcement group filters are invalid": "公告分組規則無效。"
   }
 }

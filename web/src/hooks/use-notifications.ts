@@ -17,175 +17,75 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useState, useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
-import { useStatus } from '@/hooks/use-status'
-import { getNotice } from '@/lib/api'
+import { useAnnouncements } from '@/features/dashboard/hooks/use-status-data'
+import { getNotice, NOTICE_QUERY_KEY } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useNotificationStore } from '@/stores/notification-store'
 
-function hashString(input: string): string {
-  let hash = 0
-  if (!input) return '0'
-
-  for (let i = 0; i < input.length; i += 1) {
-    const chr = input.charCodeAt(i)
-    hash = (hash << 5) - hash + chr
-    hash |= 0
-  }
-
-  return hash.toString(36)
-}
-
 /**
- * Generate a unique key for an announcement
- * Prefer backend id, fall back to a content hash so edits register
+ * 铃铛和全站弹窗订阅同一份公开数据、同一组确认记录。
+ * 两个来源独立缓存，站点公告更新无需重建时间线数组。
+ * 后台保存会按来源刷新缓存，正常进入网站仍沿用共享查询去重。
+ * 这里统一计算未确认状态，避免两个界面对同一版本采用不同规则。
+ * 加载状态单独返回，弹窗可等待两个来源定序，铃铛仍能显示现有角标。
  */
-function getAnnouncementKey(item: Record<string, unknown>): string {
-  if (!item) return ''
-
-  if (item.id !== undefined && item.id !== null) {
-    return `id:${item.id}`
-  }
-
-  const fingerprint = JSON.stringify({
-    publishDate: (item?.publishDate as string) || '',
-    content: ((item?.content as string) || '').trim(),
-    extra: ((item?.extra as string) || '').trim(),
-    type: (item?.type as string) || '',
-    title: ((item?.title as string) || '').trim(),
-    link: ((item?.link as string) || '').trim(),
+export function useNotificationContent() {
+  const { data: noticeResponse, isLoading: noticeLoading } = useQuery({
+    queryKey: NOTICE_QUERY_KEY, // 同一入口的多个订阅复用网络请求。
+    queryFn: async () => requireServerSuccess(await getNotice()),
+    staleTime: 5 * 60 * 1000, // 沿用铃铛的访问期间缓存时长。
   })
-  return `hash:${hashString(fingerprint)}`
+
+  // 与控制台公告面板共享当前会话的筛选结果。
+  const { items: announcements, loading: timelineLoading } = useAnnouncements()
+  const { lastReadNotice, readAnnouncementKeys } = useNotificationStore()
+  // 空白公告不进入队列；展示和确认都使用服务端返回的原文。
+  const notice = noticeResponse?.data ?? '' // 配置为空时站点公告无需确认。
+  const noticeUnread = Boolean(notice.trim() && notice !== lastReadNotice) // 保留最近确认的版本。
+
+  const unreadAnnouncements = useMemo(() => {
+    // 一次建立索引，避免每个公告重复扫描全部浏览器历史。
+    const confirmedKeys = new Set(readAnnouncementKeys)
+    // 沿用服务端的发布时间顺序，保留所有待确认条目。
+    return announcements
+      .map((item) => ({ item, key: item.version }))
+      .filter(({ key }) => !confirmedKeys.has(key)) // 编辑只影响对应条目的待确认状态。
+  }, [announcements, readAnnouncementKeys])
+
+  return {
+    notice,
+    announcements,
+    noticeUnread,
+    unreadAnnouncements,
+    loading: noticeLoading || timelineLoading, // 后台刷新期间保留已显示的窗口。
+  }
 }
 
 /**
- * Hook to manage notifications (Notice + Announcements)
- * Provides unread counts and read status management
+ * 铃铛展开或切换页签只用于浏览。
+ * 角标由未确认条目数派生，用户逐条确认后同步减少。
+ * 展开状态和页签各自在其所在页头管理，确认记录则在站点内共享。
  */
 export function useNotifications() {
+  // 页头切换时重置浏览入口，未确认计数继续来自公告源。
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<'notice' | 'announcements'>(
     'notice'
   )
-
-  // Fetch Notice from API
-  const {
-    data: noticeResponse,
-    isLoading: noticeLoading,
-    refetch: refetchNotice,
-  } = useQuery({
-    queryKey: ['notice'],
-    queryFn: async () => requireServerSuccess(await getNotice()),
-    staleTime: 1000 * 60 * 5, // 5 minutes
-  })
-
-  // Fetch Announcements from status
-  const { status, loading: statusLoading } = useStatus()
-  const announcementsEnabled = status?.announcements_enabled ?? false
-  const announcements = useMemo<Record<string, unknown>[]>(() => {
-    if (!announcementsEnabled) return []
-    return ((status?.announcements || []) as Record<string, unknown>[]).slice(
-      0,
-      20
-    )
-  }, [announcementsEnabled, status?.announcements])
-
-  // Notification store
-  const {
-    lastReadNotice,
-    markNoticeRead,
-    markAnnouncementsRead,
-    isAnnouncementRead,
-  } = useNotificationStore()
-
-  // Extract notice content
-  const noticeContent = noticeResponse?.success
-    ? (noticeResponse.data || '').trim()
-    : ''
-
-  // Calculate unread counts
-  const unreadCounts = useMemo(() => {
-    const noticeUnread =
-      noticeContent && noticeContent !== lastReadNotice ? 1 : 0
-
-    const announcementsUnread = announcements.filter(
-      (item: Record<string, unknown>) => {
-        const key = getAnnouncementKey(item)
-        return !isAnnouncementRead(key)
-      }
-    ).length
-
-    return {
-      notice: noticeUnread,
-      announcements: announcementsUnread,
-      total: noticeUnread + announcementsUnread,
-    }
-  }, [noticeContent, lastReadNotice, announcements, isAnnouncementRead])
-
-  const markAnnouncementsAsRead = () => {
-    if (announcements.length > 0) {
-      const allKeys = announcements.map((item: Record<string, unknown>) =>
-        getAnnouncementKey(item)
-      )
-      markAnnouncementsRead(allKeys)
-    }
-  }
-
-  // Handle popover open
-  const handleOpenPopover = (tab?: 'notice' | 'announcements') => {
-    const nextTab = tab || activeTab
-
-    // Mark currently visible content as read when opening the notification center
-    if (noticeContent) {
-      markNoticeRead(noticeContent)
-    }
-    if (nextTab === 'announcements') {
-      markAnnouncementsAsRead()
-    }
-
-    setActiveTab(nextTab)
-    setPopoverOpen(true)
-  }
-
-  const handlePopoverOpenChange = (open: boolean) => {
-    if (open) {
-      handleOpenPopover(activeTab)
-      return
-    }
-
-    setPopoverOpen(false)
-  }
-
-  // Handle tab change - mark announcements as read when switching to that tab
-  const handleTabChange = (tab: 'notice' | 'announcements') => {
-    setActiveTab(tab)
-
-    if (tab === 'announcements') {
-      markAnnouncementsAsRead()
-    }
-  }
+  const { notice, announcements, noticeUnread, unreadAnnouncements, loading } =
+    useNotificationContent()
 
   return {
-    // Data
-    notice: noticeContent,
+    notice,
     announcements,
-    loading: noticeLoading || statusLoading,
-
-    // Unread counts
-    unreadCount: unreadCounts.total,
-    unreadNoticeCount: unreadCounts.notice,
-    unreadAnnouncementsCount: unreadCounts.announcements,
-
-    // Popover state
-    popoverOpen,
-    setPopoverOpen: handlePopoverOpenChange,
+    loading,
+    // 系统公告只有一份正文，因此最多贡献一个未确认项。
+    unreadCount: Number(noticeUnread) + unreadAnnouncements.length,
+    popoverOpen, // 铃铛弹层和强制确认弹窗分别维护可见状态。
+    setPopoverOpen,
     activeTab,
-    setActiveTab: handleTabChange,
-
-    // Actions
-    openPopover: handleOpenPopover,
-    closePopover: () => setPopoverOpen(false),
-    refetchNotice,
+    setActiveTab,
   }
 }

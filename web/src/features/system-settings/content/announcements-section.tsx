@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useQuery } from '@tanstack/react-query'
 import { Plus, Trash2, Save } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
@@ -28,6 +29,7 @@ import { StaticDataTable } from '@/components/data-table/static/static-data-tabl
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { DateTimePicker } from '@/components/datetime-picker'
 import { Dialog } from '@/components/dialog'
+import { MultiSelect } from '@/components/multi-select'
 import { StatusBadge } from '@/components/status-badge'
 import {
   AlertDialog,
@@ -60,10 +62,12 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { getGroups } from '@/features/users/api'
 import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 import { formatTimestampRelative } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { SettingsSwitchField } from '../components/settings-form-layout'
 import { SettingsSection } from '../components/settings-section'
@@ -75,6 +79,8 @@ type Announcement = {
   publishDate: string
   type: 'default' | 'ongoing' | 'success' | 'warning' | 'error'
   extra?: string
+  visible_groups?: string[]
+  hidden_groups?: string[]
 }
 
 type AnnouncementsSectionProps = {
@@ -93,6 +99,8 @@ const announcementSchema = z.object({
     .string()
     .max(100, 'Extra must be less than 100 characters')
     .optional(),
+  visible_groups: z.array(z.string()),
+  hidden_groups: z.array(z.string()),
 })
 
 type AnnouncementFormValues = z.infer<typeof announcementSchema>
@@ -148,6 +156,13 @@ export function AnnouncementsSection({
   const [editingAnnouncement, setEditingAnnouncement] =
     useState<Announcement | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<'single' | 'batch'>('single')
+  const groupsQuery = useQuery({
+    // 与用户管理复用分组接口，编辑窗口打开时才加载。
+    queryKey: ['groups'],
+    queryFn: async () => requireServerSuccess(await getGroups()),
+    enabled: showDialog,
+    staleTime: 5 * 60 * 1000,
+  })
 
   const form = useForm<AnnouncementFormValues>({
     resolver: zodResolver(announcementSchema),
@@ -156,6 +171,8 @@ export function AnnouncementsSection({
       publishDate: new Date().toISOString(),
       type: 'default',
       extra: '',
+      visible_groups: [],
+      hidden_groups: [],
     },
   })
 
@@ -199,6 +216,8 @@ export function AnnouncementsSection({
       publishDate: new Date().toISOString(),
       type: 'default',
       extra: '',
+      visible_groups: [],
+      hidden_groups: [],
     })
     setShowDialog(true)
   }
@@ -210,9 +229,24 @@ export function AnnouncementsSection({
       publishDate: announcement.publishDate,
       type: announcement.type,
       extra: announcement.extra || '',
+      visible_groups: announcement.visible_groups ?? [],
+      hidden_groups: announcement.hidden_groups ?? [],
     })
     setShowDialog(true)
   }
+
+  // 保留配置中已被删除的分组，避免编辑其他字段时悄悄清除历史规则。
+  const visibleGroupValues = form.watch('visible_groups')
+  const hiddenGroupValues = form.watch('hidden_groups')
+  const groupOptions = [
+    ...new Set([
+      ...(groupsQuery.data?.data ?? []),
+      ...visibleGroupValues,
+      ...hiddenGroupValues,
+    ]),
+  ]
+    .sort()
+    .map((name) => ({ value: name, label: name }))
 
   const handleDelete = (announcement: Announcement) => {
     setEditingAnnouncement(announcement)
@@ -578,6 +612,51 @@ export function AnnouncementsSection({
                 </FormItem>
               )}
             />
+            {groupsQuery.isError && (
+              <p role='alert' className='text-destructive text-sm'>
+                {t('Failed to load groups. Existing rules are preserved.')}
+              </p>
+            )}
+            {/* 两个选择器共享可用分组，已删除的分组仍可从原规则中移除。 */}
+            {(['visible_groups', 'hidden_groups'] as const).map((name) => (
+              <FormField
+                key={name}
+                control={form.control}
+                name={name}
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>
+                      {name === 'visible_groups'
+                        ? t('Visible to groups')
+                        : t('Hidden from groups')}
+                    </FormLabel>
+                    <FormControl>
+                      <MultiSelect
+                        options={groupOptions}
+                        selected={field.value}
+                        onChange={field.onChange}
+                        disabled={groupsQuery.isPending || groupsQuery.isError}
+                        placeholder={
+                          groupsQuery.isPending ? t('Loading...') : undefined
+                        }
+                        emptyText={
+                          groupOptions.length === 0
+                            ? t('No user groups are configured.')
+                            : undefined
+                        }
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {name === 'visible_groups'
+                        ? t(
+                            'Leave empty to show this announcement to every group.'
+                          )
+                        : t('Selected groups will not see this announcement.')}
+                    </FormDescription>
+                  </FormItem>
+                )}
+              />
+            ))}
           </form>
         </Form>
       </Dialog>

@@ -20,6 +20,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 
+import { NOTICE_QUERY_KEY, TIMELINE_ANNOUNCEMENTS_QUERY_KEY } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -35,6 +36,9 @@ const STATUS_RELATED_KEYS = new Set([
   'HeaderNavModules',
   'SidebarModulesAdmin',
   'Notice',
+  // 时间线内容和启用状态都由公开 status 接口返回。
+  'console_setting.announcements',
+  'console_setting.announcements_enabled',
   'LogConsumeEnabled',
   'log_setting.user_export_enabled',
   'log_setting.max_range_days',
@@ -74,6 +78,20 @@ export function useUpdateOption() {
           } catch {
             /* empty */
           }
+        }
+
+        if (
+          variables.key === 'console_setting.announcements' ||
+          variables.key === 'console_setting.announcements_enabled'
+        ) {
+          queryClient.invalidateQueries({
+            queryKey: TIMELINE_ANNOUNCEMENTS_QUERY_KEY,
+          })
+        }
+
+        // 站点公告由独立接口提供，保存后让同一页面上的弹窗读取最新内容。
+        if (variables.key === 'Notice') {
+          queryClient.invalidateQueries({ queryKey: NOTICE_QUERY_KEY })
         }
 
         toast.success(i18next.t('Setting updated successfully'))

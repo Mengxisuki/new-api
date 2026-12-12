@@ -3557,6 +3557,7 @@
     "I have read and agree to the": "J'ai lu et j'accepte les",
     "I have read and understood the above compliance reminder": "J’ai lu et compris le rappel de conformité ci-dessus",
     "I have read and understood the above compliance reminder, acknowledge the related legal risks, and confirm that I bear legal responsibility arising from deployment, operation, and charging behavior.": "J’ai lu et compris le rappel de conformité ci-dessus, je reconnais les risques juridiques associés et confirme assumer la responsabilité juridique liée au déploiement, à l’exploitation et à la facturation.",
+    "I have read this": "J’ai lu cette annonce",
     "I understand that disabling 2FA removes its authenticator and backup codes.": "Je comprends que désactiver la 2FA supprimera l’authentificateur associé et ses codes de secours.",
     "I understand that disabling 2FA will remove all protection and backup codes": "Je comprends que la désactivation de la 2FA supprimera toute protection et les codes de secours",
     "Icon": "Icône",
@@ -8469,6 +8470,13 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Visible to groups": "Visible pour les groupes",
+    "Leave empty to show this announcement to every group.": "Laisser vide pour afficher cette annonce à tous les groupes.",
+    "Hidden from groups": "Masqué pour les groupes",
+    "Selected groups will not see this announcement.": "Les groupes sélectionnés ne verront pas cette annonce.",
+    "No user groups are configured.": "Aucun groupe utilisateur configuré.",
+    "Failed to load groups. Existing rules are preserved.": "Échec du chargement des groupes. Les règles existantes sont conservées.",
+    "Announcement group filters are invalid": "Les règles de groupe de l’annonce sont invalides."
   }
 }

@@ -31,6 +31,8 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/setup", controller.GetSetup)
 		apiRouter.POST("/setup", anonymousRequestBodyLimit, controller.PostSetup)
 		apiRouter.GET("/status", controller.GetStatus)
+		// 分组过滤随身份变化，使用独立的无缓存接口读取时间线公告。
+		apiRouter.GET("/announcements", middleware.DisableCache(), middleware.TryUserAuth(), controller.GetTimelineAnnouncements)
 		// 首页公开二维码；修改入口仍位于下方超级管理员路由组。
 		apiRouter.GET("/status/procurement-wechat-qr", controller.GetProcurementQRCode)
 		apiRouter.GET("/status/logo", controller.GetLogo)

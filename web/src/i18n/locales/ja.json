@@ -3557,6 +3557,7 @@
     "I have read and agree to the": "私は以下を読み、同意します",
     "I have read and understood the above compliance reminder": "上記のコンプライアンス注意事項を読み、理解しました",
     "I have read and understood the above compliance reminder, acknowledge the related legal risks, and confirm that I bear legal responsibility arising from deployment, operation, and charging behavior.": "上記のコンプライアンス注意事項を読み理解し、関連する法的リスクを認識したうえで、デプロイ、運用、課金行為に起因する法的責任を負うことを確認します。",
+    "I have read this": "確認しました",
     "I understand that disabling 2FA removes its authenticator and backup codes.": "2FAを無効にすると、認証アプリによる認証とバックアップコードが削除されることを理解しました。",
     "I understand that disabling 2FA will remove all protection and backup codes": "2FA を無効にすると、すべての保護とバックアップコードが削除されることを理解しています",
     "Icon": "アイコン",
@@ -8469,6 +8470,13 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Visible to groups": "表示するグループ",
+    "Leave empty to show this announcement to every group.": "空欄にするとすべてのグループに表示します。",
+    "Hidden from groups": "非表示にするグループ",
+    "Selected groups will not see this announcement.": "選択したグループにはこのお知らせを表示しません。",
+    "No user groups are configured.": "ユーザーグループが設定されていません。",
+    "Failed to load groups. Existing rules are preserved.": "グループの読み込みに失敗しました。既存のルールは保持されます。",
+    "Announcement group filters are invalid": "お知らせのグループ条件が無効です。"
   }
 }

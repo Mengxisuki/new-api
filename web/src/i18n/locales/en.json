@@ -3557,6 +3557,7 @@
     "I have read and agree to the": "I have read and agree to the",
     "I have read and understood the above compliance reminder": "I have read and understood the above compliance reminder",
     "I have read and understood the above compliance reminder, acknowledge the related legal risks, and confirm that I bear legal responsibility arising from deployment, operation, and charging behavior.": "I have read and understood the above compliance reminder, acknowledge the related legal risks, and confirm that I bear legal responsibility arising from deployment, operation, and charging behavior.",
+    "I have read this": "I have read this",
     "I understand that disabling 2FA removes its authenticator and backup codes.": "I understand that disabling 2FA removes its authenticator and backup codes.",
     "I understand that disabling 2FA will remove all protection and backup codes": "I understand that disabling 2FA will remove all protection and backup codes",
     "Icon": "Icon",
@@ -8469,6 +8470,13 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Visible to groups": "Visible to groups",
+    "Leave empty to show this announcement to every group.": "Leave empty to show this announcement to every group.",
+    "Hidden from groups": "Hidden from groups",
+    "Selected groups will not see this announcement.": "Selected groups will not see this announcement.",
+    "No user groups are configured.": "No user groups are configured.",
+    "Failed to load groups. Existing rules are preserved.": "Failed to load groups. Existing rules are preserved.",
+    "Announcement group filters are invalid": "Announcement group filters are invalid"
   }
 }

@@ -16,9 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useStatus } from '@/hooks/use-status'
+import { useQuery } from '@tanstack/react-query'
 
-import type { AnnouncementItem, ApiInfoItem, FAQItem } from '../types'
+import { useStatus } from '@/hooks/use-status'
+import { TIMELINE_ANNOUNCEMENTS_QUERY_KEY } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
+
+import { getTimelineAnnouncements } from '../api'
+import type { ApiInfoItem, FAQItem } from '../types'
 
 /**
  * Get specific list from status data
@@ -45,10 +50,15 @@ export function useApiInfo() {
  * Get announcements list
  */
 export function useAnnouncements() {
-  return useStatusData<AnnouncementItem>(
-    'announcements_enabled',
-    'announcements'
-  )
+  // 缓存绑定网页会话和分组，切换身份时不显示上一账户的公告。
+  const sessionID = useAuthStore((state) => state.auth.session?.sid)
+  const group = useAuthStore((state) => state.auth.user?.group)
+  const query = useQuery({
+    queryKey: [...TIMELINE_ANNOUNCEMENTS_QUERY_KEY, sessionID, group],
+    queryFn: ({ signal }) => getTimelineAnnouncements(signal),
+  })
+
+  return { items: query.data ?? [], loading: query.isLoading }
 }
 
 /**

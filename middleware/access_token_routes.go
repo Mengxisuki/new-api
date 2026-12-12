@@ -126,6 +126,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/hosting/tokens/:token_id/policy": accessTokenScopeRule("api_key:write"), // 删除明确恢复该 Key 既有平台计费，不再继承全局来源。
 	"GET /api/hosting/tokens/:token_id/models":    accessTokenScopeRule("api_key:read"),  // 目录必须先验证模型 Key 归属。
 	// router/api-router.go: top level
+	// 公告按网页会话识别分组，个人令牌仅能读取匿名公告。
+	"GET /api/announcements":              accessTokenSessionRule,
 	"GET /api/models":                     accessTokenScopeRule("profile:read"),
 	"GET /api/status/test":                accessTokenScopeRule("log:read"),
 	"GET /api/pricing":                    accessTokenAnyRule,

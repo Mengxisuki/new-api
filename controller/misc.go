@@ -139,7 +139,8 @@ func GetStatus(c *gin.Context) {
 		data["api_info"] = console_setting.GetApiInfo()
 	}
 	if cs.AnnouncementsEnabled {
-		data["announcements"] = console_setting.GetAnnouncements()
+		// 全局 status 会缓存到浏览器，用静态公告避免把个人分组结果写入跨账号缓存。
+		data["announcements"] = console_setting.GetAnnouncementsForGroup("")
 	}
 	if cs.FAQEnabled {
 		data["faq"] = console_setting.GetFAQ()
@@ -179,6 +180,26 @@ func GetStatus(c *gin.Context) {
 		"data":    data,
 	})
 	return
+}
+
+// GetTimelineAnnouncements 为当前访客返回经过分组规则过滤的时间线公告。
+// 此响应按身份变化，禁止进入全局 status 快照缓存。
+func GetTimelineAnnouncements(c *gin.Context) {
+	// 可选登录中间件已校验会话并写入当前分组，不接收客户端提供的组名。
+	userGroup := c.GetString("group")
+	common.OptionMapRWMutex.RLock()
+	enabled := console_setting.GetConsoleSetting().AnnouncementsEnabled
+	announcements := []map[string]any{}
+	if enabled {
+		announcements = console_setting.GetAnnouncementsForGroup(userGroup)
+	}
+	common.OptionMapRWMutex.RUnlock()
+	c.JSON(http.StatusOK, gin.H{
+		"success":               true,
+		"message":               "",
+		"announcements_enabled": enabled,
+		"data":                  announcements,
+	})
 }
 
 func GetNotice(c *gin.Context) {

@@ -243,6 +243,8 @@ export interface ProcessedUserChartData {
 
 export interface AnnouncementItem {
   id?: number
+  // 服务端生成的确认版本，用来在浏览器中记录已读状态。
+  version: string
   content: string
   publishDate?: string
   type?: 'default' | 'ongoing' | 'success' | 'warning' | 'error'

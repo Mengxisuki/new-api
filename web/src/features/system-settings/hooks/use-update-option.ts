@@ -80,7 +80,9 @@ export function useUpdateOption() {
           }
         }
 
+        // 登录快照同时包含系统公告和时间线，任一配置更新都要重新读取。
         if (
+          variables.key === 'Notice' ||
           variables.key === 'console_setting.announcements' ||
           variables.key === 'console_setting.announcements_enabled'
         ) {
@@ -89,7 +91,7 @@ export function useUpdateOption() {
           })
         }
 
-        // 站点公告由独立接口提供，保存后让同一页面上的弹窗读取最新内容。
+        // 访客仍从独立接口读取系统公告，保存后也刷新这份缓存。
         if (variables.key === 'Notice') {
           queryClient.invalidateQueries({ queryKey: NOTICE_QUERY_KEY })
         }

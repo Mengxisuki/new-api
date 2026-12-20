@@ -29,13 +29,9 @@ interface NotificationState {
 }
 
 /**
- * 保存当前浏览器明确确认过的公告，刷新或重新访问时继续处理剩余公告。
- * 浏览铃铛不写入这里，确认动作只能由逐条弹窗发起。
- * 系统公告只比较当前正文，时间线可同时记住多个条目的版本。
- * 登出和路由跳转保留已读指纹，时间线的可见内容由服务器重新判定。
- * 存储以浏览器站点为范围，其他浏览器的确认记录独立。
- * 串行展示由界面从服务端数据推导，状态内只记用户主动确认的内容。
- * 同一个账号换浏览器，或用户清除站点数据后，会再次看到仍在发布的公告。
+ * 访客确认保存在这个浏览器，登录后由服务器的账户记录决定已读状态。
+ * 浏览铃铛只读取状态，确认按钮才写入。
+ * 保留无账户标识的历史记录供访客读取，避免共享浏览器误把记录归给某个账户。
  */
 export const useNotificationStore = create<NotificationState>()(
   persist(
@@ -58,8 +54,8 @@ export const useNotificationStore = create<NotificationState>()(
       },
     }),
     {
-      // 旧存储中的记录由展开铃铛自动生成，无法作为显式确认迁移。
-      name: 'notification-confirmations', // 新键避免旧版角标计数冒充确认。
+      // 保留访客确认的存储键。
+      name: 'notification-confirmations',
       // 只持久化本次功能使用的确认数据，队列下次随最新接口响应生成。
       partialize: ({ lastReadNotice, readAnnouncementKeys }) => ({
         lastReadNotice, // 系统公告只有一个现行版本。

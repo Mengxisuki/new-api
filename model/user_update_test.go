@@ -568,6 +568,28 @@ func TestDisablingUserKeepsAccessTokensAndDeletingRemovesThem(t *testing.T) {
 	assert.Zero(t, remaining)
 }
 
+// 硬删除应清理该用户的确认，同时保留其他账户对同一版本的确认。
+// 两个账户使用同一版本，确保清理按账户而非按公告范围执行。
+func TestHardDeleteRemovesOnlyTheUsersAnnouncementConfirmations(t *testing.T) {
+	setupUserUpdateTestState(t)
+	user := createAccessTokenTestUser(t, "announcement-hard-delete")
+	other := createAccessTokenTestUser(t, "announcement-hard-delete-other")
+	versions := []string{"timeline-v1"}
+	require.NoError(t, ConfirmAnnouncement(user.Id, versions[0]))
+	require.NoError(t, ConfirmAnnouncement(other.Id, versions[0]))
+
+	// 通过生产入口删除账户，覆盖原有用户事务和新表之间的接线。
+	_, err := user.HardDelete()
+	require.NoError(t, err)
+	// 直接走确认查询，以便在用户已不存在的情况下核对残留数据。
+	deleted, err := GetConfirmedAnnouncementVersions(user.Id, versions)
+	require.NoError(t, err)
+	assert.Empty(t, deleted)
+	kept, err := GetConfirmedAnnouncementVersions(other.Id, versions)
+	require.NoError(t, err)
+	assert.Equal(t, versions, kept)
+}
+
 func TestValidateAuthSessionWithTxChecksAccessTokenIdentity(t *testing.T) {
 	setupUserUpdateTestState(t)
 	now := time.Now()

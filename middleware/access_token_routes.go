@@ -128,7 +128,9 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/hosting/tokens/:token_id/models":    accessTokenScopeRule("api_key:read"),  // 目录必须先验证模型 Key 归属。
 	// router/api-router.go: top level
 	// 公告按网页会话识别分组，个人令牌仅能读取匿名公告。
-	"GET /api/announcements":              accessTokenSessionRule,
+	"GET /api/announcements": accessTokenSessionRule,
+	// 确认版本写入网页登录账户，只接受面板登录会话。
+	"POST /api/announcements/confirm":     accessTokenSessionRule,
 	"GET /api/models":                     accessTokenScopeRule("profile:read"),
 	"GET /api/status/test":                accessTokenScopeRule("log:read"),
 	"GET /api/pricing":                    accessTokenAnyRule,

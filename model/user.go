@@ -1024,6 +1024,10 @@ func (user *User) HardDelete() (int64, error) {
 		if err := deleteUserAuthenticationData(tx, user.Id); err != nil {
 			return err
 		}
+		// 硬删除账户时一并清理确认记录，避免为已删除账户保留阅读状态。
+		if err := tx.Where("user_id = ?", user.Id).Delete(&AnnouncementConfirmation{}).Error; err != nil {
+			return err
+		}
 		return tx.Unscoped().Delete(user).Error
 	})
 	if err != nil {

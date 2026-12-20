@@ -344,6 +344,7 @@ func migrateDB() error {
 		&Token{},
 		&User{},
 		&UserSession{},
+		&AnnouncementConfirmation{}, // 主库保存账户的公告确认，供多个登录设备读取。
 		&AuthFlow{},
 		&ExternalIdentityClaim{},
 		&PasskeyCredential{},

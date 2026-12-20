@@ -16,51 +16,117 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
-import { useAnnouncements } from '@/features/dashboard/hooks/use-status-data'
+import {
+  confirmAnnouncement,
+  type getTimelineAnnouncements,
+} from '@/features/dashboard/api'
+import { useAnnouncementSnapshot } from '@/features/dashboard/hooks/use-status-data'
+import type { AnnouncementItem } from '@/features/dashboard/types'
 import { getNotice, NOTICE_QUERY_KEY } from '@/lib/api'
-import { requireServerSuccess } from '@/lib/server-error-message'
+import {
+  getServerErrorStatus,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 import { useNotificationStore } from '@/stores/notification-store'
 
+const EMPTY_ANNOUNCEMENTS: AnnouncementItem[] = []
+
 /**
- * 铃铛和全站弹窗订阅同一份公开数据、同一组确认记录。
- * 两个来源独立缓存，站点公告更新无需重建时间线数组。
- * 后台保存会按来源刷新缓存，正常进入网站仍沿用共享查询去重。
- * 这里统一计算未确认状态，避免两个界面对同一版本采用不同规则。
- * 加载状态单独返回，弹窗可等待两个来源定序，铃铛仍能显示现有角标。
+ * 登录后只用账户快照，访客只用浏览器记录。
+ * 旧浏览器确认记录没有账户标识，因此仅保留给访客使用。
+ * 账户读取失败时保持等待确认的队列为空，避免误判为所有公告均未读。
  */
 export function useNotificationContent() {
-  const { data: noticeResponse, isLoading: noticeLoading } = useQuery({
-    queryKey: NOTICE_QUERY_KEY, // 同一入口的多个订阅复用网络请求。
+  const signedIn = useAuthStore((state) => Boolean(state.auth.session))
+  const { query: snapshot, queryKey } = useAnnouncementSnapshot()
+  const guestNotice = useQuery({
+    queryKey: NOTICE_QUERY_KEY,
     queryFn: async () => requireServerSuccess(await getNotice()),
-    staleTime: 5 * 60 * 1000, // 沿用铃铛的访问期间缓存时长。
+    enabled: !signedIn,
+    staleTime: 5 * 60 * 1000,
   })
+  const guest = useNotificationStore()
+  const loaded =
+    !signedIn ||
+    Boolean(snapshot.data?.notice && snapshot.data.confirmed_versions)
+  // 等账户记录和正文一起到达，避免先闪出一条已确认的公告。
+  const notice =
+    (signedIn ? snapshot.data?.notice?.content : guestNotice.data?.data) ?? ''
+  const noticeVersion = snapshot.data?.notice?.version ?? ''
+  const readVersions = signedIn
+    ? snapshot.data?.confirmed_versions
+    : guest.readAnnouncementKeys
+  const noticeUnread = signedIn
+    ? loaded && Boolean(noticeVersion && !readVersions?.includes(noticeVersion))
+    : Boolean(notice.trim() && notice !== guest.lastReadNotice)
+  const announcements = loaded
+    ? (snapshot.data?.data ?? EMPTY_ANNOUNCEMENTS)
+    : EMPTY_ANNOUNCEMENTS
 
-  // 与控制台公告面板共享当前会话的筛选结果。
-  const { items: announcements, loading: timelineLoading } = useAnnouncements()
-  const { lastReadNotice, readAnnouncementKeys } = useNotificationStore()
-  // 空白公告不进入队列；展示和确认都使用服务端返回的原文。
-  const notice = noticeResponse?.data ?? '' // 配置为空时站点公告无需确认。
-  const noticeUnread = Boolean(notice.trim() && notice !== lastReadNotice) // 保留最近确认的版本。
-
+  // 已读列表、铃铛数量和确认队列都从同一快照派生。
   const unreadAnnouncements = useMemo(() => {
-    // 一次建立索引，避免每个公告重复扫描全部浏览器历史。
-    const confirmedKeys = new Set(readAnnouncementKeys)
-    // 沿用服务端的发布时间顺序，保留所有待确认条目。
+    const confirmedKeys = new Set(readVersions)
     return announcements
       .map((item) => ({ item, key: item.version }))
-      .filter(({ key }) => !confirmedKeys.has(key)) // 编辑只影响对应条目的待确认状态。
-  }, [announcements, readAnnouncementKeys])
+      .filter(({ key }) => !confirmedKeys.has(key))
+  }, [announcements, readVersions])
 
   return {
     notice,
+    noticeVersion,
     announcements,
     noticeUnread,
     unreadAnnouncements,
-    loading: noticeLoading || timelineLoading, // 后台刷新期间保留已显示的窗口。
+    queryKey,
+    loading: snapshot.isLoading || (!signedIn && guestNotice.isLoading),
   }
+}
+
+// 只有确认弹窗需要写入。成功后更新发起请求的会话缓存，避免串到切换后的账户。
+export function useAnnouncementConfirmation() {
+  const client = useQueryClient()
+  const guest = useNotificationStore()
+  return useMutation({
+    mutationFn: async ({
+      notice,
+      version,
+      queryKey,
+    }: {
+      notice?: string
+      version: string
+      queryKey: ReturnType<typeof useAnnouncementSnapshot>['queryKey']
+    }) => {
+      // 访客没有账户可写，沿用当前浏览器中的确认记录。
+      if (!queryKey[1]) {
+        if (notice === undefined) guest.markAnnouncementRead(version)
+        else guest.markNoticeRead(notice)
+        return
+      }
+      await confirmAnnouncement(version, queryKey[1])
+      // 先关掉可能携带旧状态的刷新，再写入已经持久化的版本。
+      await client.cancelQueries({ queryKey, exact: true })
+      client.setQueryData<Awaited<ReturnType<typeof getTimelineAnnouncements>>>(
+        queryKey,
+        (current) =>
+          current && {
+            ...current,
+            confirmed_versions: [
+              ...new Set([...(current.confirmed_versions ?? []), version]),
+            ],
+          }
+      )
+    },
+    onError: (error, { queryKey }) => {
+      // 如果发布版本已经更新，拉取新公告；普通失败保留当前弹窗供用户重试。
+      if (getServerErrorStatus(error) === 409) {
+        void client.invalidateQueries({ queryKey, exact: true })
+      }
+    },
+  })
 }
 
 /**

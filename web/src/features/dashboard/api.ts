@@ -16,31 +16,58 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/api'
+import { api, getFreshAuthHeaders } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
-import type { AnnouncementItem, FlowQuotaDataItem, QuotaDataItem } from './types'
+import type {
+  AnnouncementItem,
+  FlowQuotaDataItem,
+  QuotaDataItem,
+} from './types'
 
 // ============================================================================
 // Dashboard APIs
 // ============================================================================
 
-// 接口只返回当前会话可见的正文，关闭时间线时返回空列表。
-export async function getTimelineAnnouncements(
-  signal: AbortSignal
-): Promise<AnnouncementItem[]> {
+// 登录时同一份快照携带系统公告和账户确认状态，访客只收到公开时间线。
+export async function getTimelineAnnouncements(signal: AbortSignal) {
   const res = await api.get<{
     success: boolean
     message?: string
-    announcements_enabled?: boolean
+    announcements_enabled: boolean
     data: AnnouncementItem[]
+    notice?: { content: string; version: string }
+    confirmed_versions?: string[]
   }>('/api/announcements', { signal, disableDuplicate: true })
-  requireServerSuccess(res.data)
-  // 空正文由服务端剔除，每条返回结果都应携带稳定的确认版本。
-  if (!Array.isArray(res.data.data)) {
+  const snapshot = requireServerSuccess(res.data)
+  if (!Array.isArray(snapshot.data)) {
     throw new Error('Invalid announcement response')
   }
-  return res.data.announcements_enabled ? res.data.data : []
+  // 保留快照及版本，供登录用户的铃铛、弹窗和概览共同订阅。
+  return {
+    ...snapshot,
+    data: snapshot.announcements_enabled ? snapshot.data : [],
+  }
+}
+
+// 只提交当前弹窗的版本。账户与分组由服务器从登录会话解析。
+export async function confirmAnnouncement(version: string, sessionID: string) {
+  // 先续期，再确认仍是打开弹窗时的会话，避免刷新期间切换账户导致确认写给另一人。
+  const headers = await getFreshAuthHeaders()
+  if (useAuthStore.getState().auth.session?.sid !== sessionID) {
+    throw new DOMException('Announcement session changed', 'AbortError')
+  }
+  const res = await api.post(
+    '/api/announcements/confirm',
+    { version },
+    {
+      headers: { ...headers, 'X-Auth-Session': sessionID },
+      skipAuthRefresh: true, // 请求失败后由用户重试，避免 HTTP 层用新会话重放。
+      skipErrorHandler: true,
+    }
+  )
+  requireServerSuccess(res.data)
 }
 
 // ----------------------------------------------------------------------------

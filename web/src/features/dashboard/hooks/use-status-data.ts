@@ -46,19 +46,29 @@ export function useApiInfo() {
   return useStatusData<ApiInfoItem>('api_info_enabled', 'api_info')
 }
 
-/**
- * Get announcements list
- */
-export function useAnnouncements() {
-  // 缓存绑定网页会话和分组，切换身份时不显示上一账户的公告。
+// 页面复用同一个会话快照。查询键同时包含分组，切换账户后重新拉取。
+// 账户确认留在内存缓存，其他设备通过接口读取服务器记录。
+export function useAnnouncementSnapshot() {
   const sessionID = useAuthStore((state) => state.auth.session?.sid)
   const group = useAuthStore((state) => state.auth.user?.group)
+  const queryKey = [
+    ...TIMELINE_ANNOUNCEMENTS_QUERY_KEY,
+    sessionID,
+    group,
+  ] as const
   const query = useQuery({
-    queryKey: [...TIMELINE_ANNOUNCEMENTS_QUERY_KEY, sessionID, group],
+    queryKey,
     queryFn: ({ signal }) => getTimelineAnnouncements(signal),
+    refetchOnWindowFocus: true, // 重新聚焦时读取在另一台设备完成的确认。
   })
 
-  return { items: query.data ?? [], loading: query.isLoading }
+  return { query, queryKey }
+}
+
+// 概览面板只需要可见的时间线条目，不参与公告确认。
+export function useAnnouncements() {
+  const { query } = useAnnouncementSnapshot()
+  return { items: query.data?.data ?? [], loading: query.isLoading }
 }
 
 /**

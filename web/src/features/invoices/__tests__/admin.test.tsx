@@ -53,6 +53,7 @@ const clients: QueryClient[] = []
 const invoice = {
   id: 12, // 详情、状态和文件请求必须使用同一申请ID。
   user_id: 8, // 申请属于另一个用户，财务查看依据专用权限而非本人身份。
+  username: 'invoice-user', // 财务列表必须能直接识别申请的付款用户。
   trade_no: 'invoice-order', // 交易号不能被当作上传文件路径。
   business_type: 'topup', // 人民币充值与订阅都可开票，此例使用充值。
   profile: {
@@ -201,6 +202,13 @@ test('财务打开待开票申请后可开始处理并刷新列表', async () =>
     })
   )
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2)) // 状态提交后重读，不能只验证初次打开的GET。
+})
+
+// 用户名来自财务列表接口，不能只显示无法识别的用户编号。
+test('财务列表显示开票用户的用户名', async () => {
+  renderFinance(false)
+
+  expect(await screen.findByText('invoice-user')).toBeVisible()
 })
 
 // 只读角色仍能查资料，但不能通过页面得到开票和状态写入入口。

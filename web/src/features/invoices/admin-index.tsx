@@ -171,6 +171,11 @@ export function FinanceInvoices() {
                   ),
                 },
                 {
+                  id: 'username', // 用户名帮助财务直接识别开票申请的付款人。
+                  header: t('Username'),
+                  cell: (item) => item.username || `#${item.user_id}`, // 用户已删除时保留可追溯的用户编号。
+                },
+                {
                   id: 'title', // 列表显示冻结抬头，税号等细节留在主动打开的详情。
                   header: t('Invoice title'), // 抬头展示属于受保护财务信息，不提供匿名列表。
                   cell: (item) => item.profile.title, // 直接使用申请快照，不能改读用户最新常用抬头。

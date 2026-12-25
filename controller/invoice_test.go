@@ -201,6 +201,7 @@ func checkInvoiceLifecycle(t *testing.T, db *gorm.DB) {
 	assert.EqualValues(t, 1, total) // 指定状态的列表只包含实际开具过的申请。
 	require.Len(t, rows, 1)
 	assert.Equal(t, "INV-001", rows[0].InvoiceNumber) // 财务填写的号码与用户看到的列表一致。
+	assert.Equal(t, "invoice-user", rows[0].Username) // 列表同时返回当前用户名，财务无需只凭用户编号识别。
 	// 继续支付复制原抬头和费率，不能按管理员后来调整的价格重新收费。
 	retryInvoice, retryMoney, err := model.NewInvoiceRequest(user.Id, "default", "topup", 100, true)
 	require.NoError(t, err)

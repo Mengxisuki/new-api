@@ -41,6 +41,7 @@ export type InvoiceStatus =
 export interface InvoiceRequest {
   id: number
   user_id: number
+  username: string // 财务列表显示当前用户名，用户删除后为空并保留 user_id。
   trade_no: string // 始终关联真实支付单，不能由用户替换后开票。
   business_type: 'topup' | 'subscription' | 'recharge' // 代充值收款独立开票，不增加平台权益。
   profile: InvoiceProfile // 申请时的抬头快照，修改常用配置不重写旧申请。

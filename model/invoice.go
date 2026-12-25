@@ -58,6 +58,13 @@ type InvoiceRequest struct {
 	IssuedAt      int64          `json:"issued_at"`                                      // 只在附件和发票号码一起完成时记录。
 }
 
+// InvoiceRecord 是发票列表的只读投影，在申请快照之外补充当前用户名。
+// 用户删除后用户名为空，但申请仍通过 user_id 保留给财务追溯。
+type InvoiceRecord struct {
+	InvoiceRequest
+	Username string `json:"username"` // 来自 users.username，不写回发票表。
+}
+
 // NormalizeInvoiceProfile是配置入口唯一校验，内部快照遵从此契约。
 // 企业抬头必须填写税号；个人不强制税号，邮箱用于发票交付联系。
 // 只接受纯邮箱地址，不接受带显示名的地址，防止存储与表单含义不同。
@@ -176,23 +183,26 @@ func MarkInvoicePaidTx(tx *gorm.DB, tradeNo string) error {
 
 // InvoiceRecords分页查询只有调用方明确传入0时才查看全部用户。
 // 本人接口始终传认证ID；关键词只匹配订单号和发票号，不搜索私密抬头。
-func InvoiceRecords(userID, page, size int, status, keyword string) ([]InvoiceRequest, int64, error) {
-	query := DB.Model(&InvoiceRequest{}) // 管理与本人列表共用同一状态和金额来源。
+func InvoiceRecords(userID, page, size int, status, keyword string) ([]InvoiceRecord, int64, error) {
+	// 左连接保留已删除用户的历史申请；财务仍可凭 user_id 定位原记录。
+	query := DB.Table("invoice_requests").
+		Joins("LEFT JOIN users ON users.id = invoice_requests.user_id")
 	if userID > 0 {
-		query = query.Where("user_id = ?", userID) // 用户范围来自会话，不接受请求覆盖。
+		query = query.Where("invoice_requests.user_id = ?", userID) // 用户范围来自会话，不接受请求覆盖。
 	}
 	if status != "" {
-		query = query.Where("status = ?", status) // 状态已在HTTP入口限制为已知集合。
+		query = query.Where("invoice_requests.status = ?", status) // 状态已在HTTP入口限制为已知集合。
 	}
 	if keyword != "" {
-		query = query.Where("trade_no LIKE ? OR invoice_number LIKE ?", "%"+keyword+"%", "%"+keyword+"%")
+		query = query.Where("invoice_requests.trade_no LIKE ? OR invoice_requests.invoice_number LIKE ?", "%"+keyword+"%", "%"+keyword+"%")
 	}
 	var count int64
 	if err := query.Count(&count).Error; err != nil { // 统计失败不伪装为空列表。
 		return nil, 0, err
 	}
-	var records []InvoiceRequest
-	if err := query.Order("id desc").Offset((page - 1) * size).Limit(size).Find(&records).Error; err != nil {
+	var records []InvoiceRecord
+	if err := query.Select("invoice_requests.*, COALESCE(users.username, '') AS username").
+		Order("invoice_requests.id desc").Offset((page - 1) * size).Limit(size).Scan(&records).Error; err != nil {
 		return nil, 0, err
 	}
 	for i := range records {
